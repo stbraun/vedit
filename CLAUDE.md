@@ -24,7 +24,8 @@ Modules (Sources/VEdit/)
     part of it), copy/paste of `ClipSettings`, and project save/open. `AppDelegate` owns it together with
     `PlayerController`, `RecentProjects`, `Autosaver` and `VoiceOverRecorder`.
   - `Clip` (`speedRamp`: `SpeedRamp` maps source ↔ timeline time exactly;
-    `SequenceBuilder` inserts a ramp as short scaled pieces), `StillImage`
+    `SequenceBuilder` inserts a ramp as short scaled pieces; `SourceClock`
+    maps timeline to media time; `audioCutOffset` for J/L-cuts), `StillImage`
     (pictures become cached ProRes 4444 movies),
     `ReversedMovie` (clips played backwards use a cached reversed copy).
   - `Subtitles` (`Subtitle`, `Chapter`, `Captions`, SRT), `MovieTextTracks`
@@ -32,7 +33,11 @@ Modules (Sources/VEdit/)
     (`SpeechAnalyzer`/`SpeechTranscriber`; never downloads a model unless the
     user clicks Download in `AutoSubtitlesSheet`), `FrameExporter`
     (frames, GIF), `ProjectHistory` (Open Recent, autosave).
-  - `TimelineLayout`: segments with transition overlaps and speed.
+  - `TimelineLayout`: segments with transition overlaps, speed and the
+    sound range of split edits (`audioRange`).
+  - `Keyframes` (picture and volume keyframes, in media time), `Markers`
+    (timeline markers, music beats), `ProTrim` (roll/slip/slide proposals),
+    `EditorProject+Motion` (stabilize, tracking, follow, detach audio).
   - `SequenceBuilder`: `AVMutableComposition`. Clips alternate on A/B tracks;
     each overlay gets its own video track, plus an audio track if it has sound;
     each voice-over gets an audio track.
@@ -41,9 +46,13 @@ Modules (Sources/VEdit/)
   - `VideoCompositor` (a custom `AVVideoCompositing`) with `CompositionInstruction`.
   - `FrameRenderer` (Core Image). Draw order: main picture, then overlays
     (`processOverlay`), then titles.
-  - `VideoSettings` (colour, looks, `ColorCube` LUTs, transitions, titles, Ken
-    Burns `Motion`, `ChromaKey`, `ColorGrade` wheels and curves, `PrivacyBlur`,
-    `removesBackground`) and `Overlay` (layout with keyframes).
+  - `VideoSettings` (colour, looks, `ColorCube` LUTs, transitions, titles with
+    styles, animations and shapes, Ken Burns `Motion`, `ChromaKey`,
+    `ColorGrade` wheels and curves, `PrivacyBlur`, `removesBackground`,
+    `stabilization`, `animation`, `finish`) and `Overlay` (layout with
+    keyframes and `follow`).
+  - `MotionPaths` (sampled paths, `Stabilization`, `TrackPath`) and
+    `MotionAnalysis` (Vision registration and object tracking on an `OperationQueue`).
   - `SceneDetector` (cuts from histogram and pixel differences, on an
     `OperationQueue`), `Scopes` (`ScopeMonitor` taps the player item).
 - `Audio/`:
@@ -52,8 +61,8 @@ Modules (Sources/VEdit/)
     reduction, compression) runs in an `MTAudioProcessingTap` per track, looked
     up by composition time.
   - `VoiceOver` (`VoiceOver`, `Ducking`, `VoiceOverRecorder`).
-  - `AudioAnalysis` and `AudioAnalysisStore`: loudness and waveform, run on an
-    `OperationQueue` with at most 2 at a time.
+  - `AudioAnalysis` and `AudioAnalysisStore`: loudness, waveform and onsets
+    (`Beats`: `BeatDetector`), run on an `OperationQueue` with at most 2 at a time.
 - `Playback/PlayerController`: `AVPlayer` wrapper, J/K/L shuttle (steps
   frames back when the item can't play in reverse).
 - `Timeline/`: `TimelineView` (lanes for clips, titles, overlays, voice-overs,
@@ -81,6 +90,8 @@ Rebuild keys (EditorProject)
 Conventions
 - Never block Swift's cooperative pool or park GCD threads (semaphores starved
   GCD before). Use an `OperationQueue` or async APIs for long work.
+- Markers and the trim tool are editor-only: undo snapshot and `ProjectFile`,
+  but no rebuild key and no effect on export.
 - Times: timeline durations use a 600000 timescale (`Timecode.time`). Never a
   1e9 timescale: it made export hang.
 - Colour is Rec. 709 throughout the renderer. Crop rounds to whole pixels
@@ -110,7 +121,7 @@ Conventions
 - Keep `.vscode/` and `.claude/settings.local.json` out of git.
 
 Testing
-- `make test`. Swift Testing, about 240 tests, about 40 s in parallel. Fixtures
+- `make test`. Swift Testing, about 270 tests, about 55 s in parallel. Fixtures
   are created by `scripts/make-sample.sh` (ffmpeg) in `Samples/` (git-ignored);
   see `Tests/VEditTests/Fixtures.swift`.
 - After a `timeout` kill: `pkill -f swiftpm-testing-helper`. Output is buffered

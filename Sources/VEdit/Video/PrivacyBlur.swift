@@ -14,6 +14,13 @@ struct PrivacyBlur: Equatable, Sendable, Codable {
     struct Region: Equatable, Identifiable, Sendable, Codable {
         var id = UUID()
         var x = 0.35, y = 0.35, width = 0.3, height = 0.3
+        /// When set, the region follows this subject (media time) instead of staying put.
+        var track: TrackPath?
+
+        /// The region at `time` (seconds of the media).
+        func rect(at time: Double) -> CGRect {
+            track?.rect(at: time) ?? CGRect(x: x, y: y, width: width, height: height)
+        }
     }
 
     var blursFaces = false
@@ -23,17 +30,34 @@ struct PrivacyBlur: Equatable, Sendable, Codable {
     var strength = 0.6
 
     var isActive: Bool { blursFaces || !regions.isEmpty }
+
+    /// Only the regions that follow a tracked subject (nil when there are none).
+    var trackedPart: PrivacyBlur? {
+        var part = self
+        part.blursFaces = false
+        part.regions = regions.filter { $0.track != nil }
+        return part.regions.isEmpty ? nil : part
+    }
+
+    /// Faces and the regions that stay put (nil when there are none).
+    var fixedPart: PrivacyBlur? {
+        var part = self
+        part.regions = regions.filter { $0.track == nil }
+        return part.isActive ? part : nil
+    }
 }
 
 extension FrameRenderer {
     /// Blurs or pixelates the faces and regions of `blur` in `image`.
-    static func applyPrivacyBlur(_ image: CIImage, _ blur: PrivacyBlur) -> CIImage {
+    /// `time` is the media time, for regions that follow a tracked subject.
+    static func applyPrivacyBlur(_ image: CIImage, _ blur: PrivacyBlur, time: Double = 0) -> CIImage {
         guard blur.isActive else { return image }
         let extent = image.extent
         var rects = blur.regions.map { region in
-            CGRect(x: extent.minX + region.x * extent.width,
-                   y: extent.minY + (1 - region.y - region.height) * extent.height,
-                   width: region.width * extent.width, height: region.height * extent.height)
+            let rect = region.rect(at: time)
+            return CGRect(x: extent.minX + rect.minX * extent.width,
+                          y: extent.minY + (1 - rect.maxY) * extent.height,
+                          width: rect.width * extent.width, height: rect.height * extent.height)
         }
         if blur.blursFaces { rects += faceRectangles(in: image) }
         rects = rects.map { $0.intersection(extent) }.filter { !$0.isNull && $0.width >= 1 && $0.height >= 1 }

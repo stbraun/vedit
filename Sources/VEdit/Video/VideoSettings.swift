@@ -28,6 +28,12 @@ struct VideoSettings: Equatable, Sendable, Codable {
     var privacyBlur: PrivacyBlur?
     /// Only for overlays: keeps the people and makes the background transparent.
     var removesBackground: Bool?
+    /// Camera shake smoothing (added in 0.4).
+    var stabilization: Stabilization?
+    /// Colour and framing keyframes (added in 0.4); replace `color` and `motion` while set.
+    var animation: PictureAnimation?
+    /// Noise reduction, sharpening and vignette (added in 0.4).
+    var finish: PictureFinish?
 
     static let maxFade: Double = 10
 
@@ -371,6 +377,30 @@ struct TitleOverlay: Identifiable, Hashable, Sendable, Codable {
     var showsBackground = true
     var fadeIn: Double = 0.3
     var fadeOut: Double = 0.3
+    /// Moves the title along with a subject tracked in the video (added in 0.4).
+    var follow: FollowPath?
+    /// A smaller second line under the text, e.g. a role under a name (added in 0.4).
+    var subtitle: String?
+    /// How the text is laid out (added in 0.4; nil = plain).
+    var style: TitleStyle?
+    /// How the title comes in and goes out (added in 0.4; nil = fade).
+    var animation: TitleAnimation?
+    /// Colour of the lower-third bar, the banner or a shape's outline (sRGB; nil = the default).
+    var accent: RGBColor?
+    /// Set for a shape instead of text (added in 0.4).
+    var shape: ShapeGraphic?
+    /// Only while rendering a typewriter title: the full text, so the box keeps its final size.
+    var layoutText: LayoutText?
+
+    struct LayoutText: Hashable, Sendable {
+        var text: String
+        var subtitle: String?
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, text, start, duration, position, size, red, green, blue, showsBackground, fadeIn, fadeOut
+        case follow, subtitle, style, animation, accent, shape
+    }
 
     static let sizeRange: ClosedRange<Double> = 0.03...0.2
     static let minDuration = 0.2
@@ -392,5 +422,145 @@ struct TitleOverlay: Identifiable, Hashable, Sendable, Codable {
         if fadeIn > 0, time < start + fadeIn { value = min(value, (time - start) / fadeIn) }
         if fadeOut > 0, time > end - fadeOut { value = min(value, (end - time) / fadeOut) }
         return max(0, value)
+    }
+}
+
+/// An sRGB colour.
+struct RGBColor: Hashable, Sendable, Codable {
+    var red: Double, green: Double, blue: Double
+
+    static let accentBlue = RGBColor(red: 0.16, green: 0.47, blue: 0.96)
+}
+
+enum TitleStyle: String, CaseIterable, Identifiable, Hashable, Sendable, Codable {
+    case plain, lowerThird, banner
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .plain: "Plain"
+        case .lowerThird: "Lower third with bar"
+        case .banner: "Banner across the picture"
+        }
+    }
+}
+
+enum TitleAnimation: String, CaseIterable, Identifiable, Hashable, Sendable, Codable {
+    case fade, slideUp, slideLeft, pop, typewriter
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .fade: "Fade"
+        case .slideUp: "Slide up"
+        case .slideLeft: "Slide in from the right"
+        case .pop: "Pop"
+        case .typewriter: "Typewriter"
+        }
+    }
+}
+
+/// A rectangle, ellipse or arrow drawn over the video, placed freely.
+struct ShapeGraphic: Hashable, Sendable, Codable {
+    enum Kind: String, CaseIterable, Identifiable, Hashable, Sendable, Codable {
+        case rectangle, roundedRectangle, ellipse, arrow
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .rectangle: "Rectangle"
+            case .roundedRectangle: "Rounded rectangle"
+            case .ellipse: "Ellipse"
+            case .arrow: "Arrow"
+            }
+        }
+        var systemImage: String {
+            switch self {
+            case .rectangle: "rectangle"
+            case .roundedRectangle: "app"
+            case .ellipse: "circle"
+            case .arrow: "arrow.right"
+            }
+        }
+    }
+
+    var kind: Kind = .rectangle
+    /// Centre and size as fractions of the output (origin top left).
+    var centerX = 0.5, centerY = 0.5, width = 0.3, height = 0.2
+    /// Filled with the title colour, or only outlined with it.
+    var isFilled = false
+    /// Outline width as a fraction of the output height.
+    var lineWidth = 0.008
+    /// Rotation in degrees (clockwise).
+    var rotation = 0.0
+}
+
+/// Finishing touches to a picture: noise reduction, sharpening and a vignette (all 0...1).
+struct PictureFinish: Equatable, Sendable, Codable {
+    var denoise = 0.0
+    var sharpen = 0.0
+    var vignette = 0.0
+
+    var isNeutral: Bool { self == PictureFinish() }
+}
+
+extension TitleOverlay {
+    var isShape: Bool { shape != nil }
+
+    /// How the title is named in lists and the timeline.
+    var displayName: String {
+        if let shape { return shape.kind.title }
+        let text = self.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? "Title" : text
+    }
+
+    /// Ready-made titles: style, position, animation and size in one go.
+    enum Template: String, CaseIterable, Identifiable {
+        case lowerThird, banner, centeredTitle, caption, typewriter
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .lowerThird: "Lower third (name and role)"
+            case .banner: "Banner"
+            case .centeredTitle: "Big centred title"
+            case .caption: "Caption at the bottom"
+            case .typewriter: "Typewriter text"
+            }
+        }
+
+        func apply(to title: inout TitleOverlay) {
+            title.shape = nil
+            switch self {
+            case .lowerThird:
+                title.style = .lowerThird
+                title.position = .lowerThird
+                title.animation = .slideLeft
+                title.size = 0.055
+                title.showsBackground = true
+                if title.subtitle?.isEmpty ?? true { title.subtitle = "Role or place" }
+            case .banner:
+                title.style = .banner
+                title.position = .bottom
+                title.animation = .slideUp
+                title.size = 0.06
+                title.showsBackground = true
+            case .centeredTitle:
+                title.style = .plain
+                title.position = .center
+                title.animation = .pop
+                title.size = 0.12
+                title.showsBackground = false
+            case .caption:
+                title.style = .plain
+                title.position = .bottom
+                title.animation = .fade
+                title.size = 0.05
+                title.showsBackground = true
+            case .typewriter:
+                title.style = .plain
+                title.position = .center
+                title.animation = .typewriter
+                title.size = 0.07
+                title.showsBackground = false
+                title.fadeIn = max(title.fadeIn, min(1.5, title.duration / 2))
+            }
+        }
     }
 }

@@ -16,32 +16,42 @@ A video editor for macOS that runs entirely on your Mac. It joins movies and sti
   - The output size and frame rate default to the largest clip; you can change both when exporting.
   - Clips of another shape are fitted or fill the frame.
 - **Editing:**
-  - Trim with handles or to the playhead.
+  - Trim with handles or to the playhead; ripple, roll, slip and slide tools with a two-up preview.
   - Split at the playhead, duplicate and reorder.
   - Split at scene cuts found in the picture.
   - Select several clips to move, delete or paste settings to them; copy and paste clip settings.
   - J/K/L shuttle playback.
   - Mark in/out and ripple delete across clips.
   - Freeze frames and clips played backwards.
-  - Snapping to clip edges, marks, the playhead and other items.
+  - Snapping to clip edges, marks, markers, music beats, the playhead and other items.
+  - Timeline markers with notes and colours.
+  - Beat detection in the music; split clips on the beat.
   - Unlimited undo.
 - **Picture:**
   - Exposure, contrast, saturation, temperature and tint.
   - Looks (Black & White, Sepia, Vivid, …) and 3D LUTs (.cube).
   - Crop, rotate and flip; fades from and to black.
   - Pan and zoom (Ken Burns) with presets and easing.
+  - Picture keyframes for colour and framing within a clip.
+  - Stabilization of shaky footage (Vision image registration).
+  - Denoise, sharpen and vignette.
   - Speed from 0.25× to 4×, constant or as a speed ramp with presets.
   - Colour grading: lift, gamma and gain wheels and RGB curves.
   - Scopes: histogram, waveform and vectorscope.
-  - Blur or pixelate faces (found automatically) and fixed regions.
+  - Blur or pixelate faces (found automatically) and regions, fixed or tracked through the clip.
   - Cross-dissolve and dip-to-black transitions.
 - **Sound:**
-  - Per-clip volume, mute and fades, with waveforms in the timeline.
+  - Per-clip volume, mute and fades, with waveforms in the timeline; volume keyframes drawn as a line over the waveform.
+  - J- and L-cuts, and detaching a clip's sound to edit it on its own.
   - Cleanup and EQ: low cut, three-band EQ, noise reduction and compression, with an "Enhance voice" preset.
   - Loudness normalization to -14, -16 or -23 LUFS.
   - Background music with volume, fades and looping.
   - Voice-overs recorded from the microphone or added from files, with ducking of the music (and optionally the clip sound).
-- **Titles:** text over the video, with position, size, colour, background box, timing and fades.
+- **Titles and graphics:**
+  - Text over the video, with position, size, colour, background box, timing and fades.
+  - Templates and styles (lower third, banner, typewriter, …), a second line, and animations (slide, pop, typewriter).
+  - Shapes: rectangles, ellipses and arrows.
+  - Titles and overlays that follow a tracked subject.
 - **Overlays and picture-in-picture:**
   - Logos, watermarks or a second video over the main picture.
   - Position presets, size, opacity, frame, fades and stacking order.
@@ -106,6 +116,7 @@ From the command line: `swift run VEdit a.mov b.mp4 photo.jpg` joins the files, 
 | ⌥I / ⌥O | Trim start / end to playhead |
 | ⌘B / ⌘D / ⌥F | Split at playhead / duplicate clip / freeze frame |
 | I / O / ⌥X | Mark in / mark out / clear marks |
+| M / ⌥← / ⌥→ | Add marker / go to previous / next marker |
 | ⇧⌫ | Ripple delete the marked range |
 | ⌥⌘← / ⌥⌘→ | Move the selected clips left / right |
 | ⌘T / ⇧⌘O | Add title / overlay at playhead |
@@ -121,9 +132,9 @@ From the command line: `swift run VEdit a.mov b.mp4 photo.jpg` joins the files, 
 A `.veditproj` file is JSON (format version 1). It contains:
 
 - the clips in order, with trim ranges as exact time values;
-- picture, sound, speed and transition settings, including pan and zoom, speed ramps, grading, blur, cleanup, freeze frames and reversed clips;
-- titles, overlays (with keyframes and keying), background music and normalization;
-- subtitles, chapters, voice-overs and ducking;
+- picture, sound, speed and transition settings, including pan and zoom, speed ramps, grading, blur (with tracked regions), cleanup, freeze frames, reversed clips, stabilization, picture and volume keyframes, and J/L-cuts;
+- titles (with styles, animations and shapes), overlays (with keyframes, keying and subject following), background music and normalization;
+- subtitles, chapters, timeline markers, voice-overs (including detached clip sound) and ducking;
 - the output size and frame rate;
 - media bin files that aren't used on the timeline.
 

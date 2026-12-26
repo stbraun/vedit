@@ -36,13 +36,35 @@ user-invocable: true
    - `VideoSettings.motion` (Ken Burns) zooms and pans the placed picture.
    - Overlays resolve their keyframed layout at the frame time, and
      `chromaKey` keys them through a cached colour cube.
-   - Order for a clip: rotate/flip, `PrivacyBlur` (Vision face rectangles
-     plus fixed regions, blur or pixelate through a mask), crop, colour,
-     `ColorGrade` (`CIColorCurves` with a cached 256-entry table). For
-     overlays: blur, `removesBackground` (person segmentation), chroma key.
-5. `AudioMixBuilder` creates explicit volume ramps for gain, mute, fades,
+   - Order for a clip: orient, `stabilize`, tracked blur regions (on the
+     uncropped picture), crop, rotate/flip, fixed blur regions and faces,
+     denoise, colour (keyframed when `animation` exists), `ColorGrade`
+     (`CIColorCurves` with a cached 256-entry table), look, sharpen/vignette
+     (`PictureFinish`), placement (keyframed framing, else `motion`), fade.
+     Overlays follow the same order, then `removesBackground` and chroma key.
+   - Media time: `ClipRender.clock` (`SourceClock`) maps timeline time to
+     seconds of the original media (speed, ramps, freeze frames, reversed
+     copies). Stabilization paths, tracked regions, picture keyframes and
+     volume keyframes are in media time, so trims and splits keep them on
+     their pictures. Overlay `follow` paths and title paths are in item time.
+   - `MotionAnalysis` (Vision, on its own `OperationQueue`, 320 px wide):
+     `measureCameraPath` registers frames against an anchor frame
+     (`VNTranslationalImageRegistrationRequest`); `track` follows a box with
+     `VNTrackObjectRequest`. Following a subject tracks in the rendered
+     composition without overlays, titles and captions.
+   - Titles: `TitleStyle` (lower third, banner), `TitleAnimation`, a second
+     line, and `ShapeGraphic` (titles whose `shape` is set; `renderShape`).
+5. Split edits: `Clip.audioCutOffset` describes the cut after the clip
+   (positive: L-cut, negative: J-cut). `TimelineLayout.audioCutOffset`
+   limits it (media beyond the cut, 0.45 of the other clip; 0 at transitions,
+   the last clip, freeze/reversed/ramped clips). Segments carry
+   `audioRange`; `SequenceBuilder.insertSound` inserts the sound there, and
+   neighbouring sound ranges abut, so one audio track still works. Detached
+   sound is a `VoiceOver` with `isDetachedSound` (left out of ducking).
+   `AudioMixBuilder` creates explicit volume ramps for gain, mute, fades,
    loudness normalization (from `AudioAnalysisStore`), music, overlay sound
-   and voice-overs. `Ducking` lowers the music (optionally clip and overlay
+   and voice-overs, plus `volumeKeyframes` (media time, their times become
+   breakpoints). `Ducking` lowers the music (optionally clip and overlay
    sound) under unmuted voice-overs; its breakpoints go into `emit`.
    `AudioCleanup` is not a volume ramp: `addCleanup` sets one
    `MTAudioProcessingTap` (`AudioCleanupTap`) per input track, with an
@@ -56,6 +78,13 @@ user-invocable: true
      associated with the video (`.chapterList`). Works for .mov and .mp4.
 7. `FrameExporter` (single frames, `AVAssetImageGenerator`) and `GIFExporter`
    (ImageIO) render through the same video composition.
+
+## Analysis
+- `AudioAnalyzer` decodes each file once (peaks, loudness blocks, and a
+  10 ms onset envelope from pre-emphasised energy). `BeatDetector` finds the
+  tempo by autocorrelation (weighted towards 120 BPM), the phase from the grid
+  with the most onset strength, then moves each beat to the nearby onset.
+  `EditorProject.musicBeats` repeats them for looping music.
 
 ## Adding a setting
 - Add a Codable field to the settings type, with a neutral default.

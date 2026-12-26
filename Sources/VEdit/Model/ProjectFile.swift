@@ -24,6 +24,8 @@ struct ProjectFile: Codable {
     /// Voice-overs and ducking (added in 0.2).
     var voiceOvers: [VoiceOverEntry]?
     var ducking: Ducking?
+    /// Timeline markers (added in 0.4).
+    var markers: [Marker]?
     /// Media bin files not used in the project (added in 0.3).
     var bin: [MediaReference]?
 
@@ -91,6 +93,8 @@ struct ProjectFile: Codable {
         var reversed: Bool?
         var freezeDuration: Double?
         var speedRamp: SpeedRamp?
+        /// Split edit to the next clip (added in 0.4).
+        var audioCutOffset: Double?
 
         init(_ clip: Clip, projectDirectory: URL?) {
             media = MediaReference(clip.url, projectDirectory: projectDirectory)
@@ -103,6 +107,7 @@ struct ProjectFile: Codable {
             reversed = clip.isReversed ? true : nil
             freezeDuration = clip.freezeDuration
             speedRamp = clip.speedRamp
+            audioCutOffset = clip.audioCutOffset
         }
 
         /// Applies the saved edit to a freshly loaded clip, kept inside its (possibly changed) source.
@@ -116,6 +121,7 @@ struct ProjectFile: Codable {
             clip.transition = transition
             clip.freezeDuration = freezeDuration.map { min(max($0, Clip.freezeRange.lowerBound), Clip.freezeRange.upperBound) }
             clip.speedRamp = freezeDuration == nil ? speedRamp : nil
+            clip.audioCutOffset = audioCutOffset
         }
     }
 
@@ -132,6 +138,8 @@ struct ProjectFile: Codable {
         var sourceStart: Time
         var sourceDuration: Time
         var audio: AudioSettings
+        /// A clip's detached sound (added in 0.4).
+        var isDetachedSound: Bool?
     }
 
     struct OverlayEntry: Codable {

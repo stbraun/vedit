@@ -4,6 +4,7 @@ import SwiftUI
 /// Picture settings of the selected clip: speed, transition, transform, colour, look and fades.
 struct VideoInspector: View {
     @Environment(EditorProject.self) private var project
+    @Environment(PlayerController.self) private var player
 
     var body: some View {
         Form {
@@ -12,11 +13,22 @@ struct VideoInspector: View {
                 motionSection(clip)
                 transformSection(clip)
                 colorSection(clip)
+                PictureKeyframesSection(clip: clip)
                 GradingSection(clip: clip)
                 lookSection(clip)
+                PictureFinishSection(video: clip.video, onBegin: { project.registerUndo($0) },
+                                     onChange: { name, change in project.updateVideo(of: clip.id, undoName: name, change) })
                 fadeSection(clip)
+                StabilizationSection(video: clip.video, isMovie: !clip.showsSinglePicture,
+                                     covers: EditorProject.stabilizationCovers(clip),
+                                     onAnalyze: { Task { await project.stabilize(clip.id) } },
+                                     onBegin: { project.registerUndo($0) },
+                                     onChange: { name, change in project.updateVideo(of: clip.id, undoName: name, change) })
                 PrivacyBlurSection(video: clip.video, onBegin: { project.registerUndo($0) },
-                                   onChange: { name, change in project.updateVideo(of: clip.id, undoName: name, change) })
+                                   onChange: { name, change in project.updateVideo(of: clip.id, undoName: name, change) },
+                                   onTrack: clip.showsSinglePicture ? nil : { region in
+                                       Task { await project.trackBlurRegion(region, inClip: clip.id, at: player.currentTime) }
+                                   })
                 Section {
                     Button("Reset All Picture Settings") {
                         project.updateClip(clip.id, undoName: "Reset Picture") {
@@ -93,6 +105,10 @@ struct VideoInspector: View {
     @ViewBuilder
     private func motionSection(_ clip: Clip) -> some View {
         Section("Pan & Zoom (Ken Burns)") {
+            if clip.video.animation != nil {
+                Text("Keyframes set the zoom and position of this clip (see Keyframes).")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
             Toggle("Pan and zoom", isOn: Binding(
                 get: { clip.video.motion != nil },
                 set: { on in update(clip, on ? "Pan and Zoom" : "No Pan and Zoom") { $0.motion = on ? Motion() : nil } }))
@@ -119,6 +135,7 @@ struct VideoInspector: View {
             } else {
                 Text("Moves slowly across the picture, zooming in or out: brings life to photos.")
                     .font(.caption).foregroundStyle(.secondary)
+            }
             }
         }
     }
@@ -183,26 +200,36 @@ struct VideoInspector: View {
         }
     }
 
+    /// With keyframes the sliders show and change the colour at the playhead.
     private func colorSection(_ clip: Clip) -> some View {
-        let color = clip.video.color
-        return Section("Color Correction") {
-            slider("Exposure", color.exposure, -2...2, { String(format: "%+.2f EV", $0) }, reset: 0, clip) {
-                $0.video.color.exposure = $1
+        let playhead = ClipPlayhead(clip, project: project, time: player.currentTime.seconds)
+        let animated = clip.video.animation != nil
+        let time = playhead?.mediaTime
+        let color = animated ? (time.map { clip.video.animation!.values(at: $0).color } ?? clip.video.color) : clip.video.color
+        let tolerance = playhead?.tolerance ?? 0.01
+        func colorSlider(_ title: String, _ value: Double, _ range: ClosedRange<Double>, _ format: @escaping (Double) -> String,
+                         reset: Double, _ keyPath: WritableKeyPath<ColorAdjustments, Double>) -> some View {
+            slider(title, value, range, format, reset: reset, clip) { settings, new in
+                if animated, let time {
+                    settings.video.animation?.update(at: time, tolerance: tolerance) { $0.color[keyPath: keyPath] = new }
+                } else if !animated {
+                    settings.video.color[keyPath: keyPath] = new
+                }
             }
-            slider("Contrast", color.contrast, 0.5...1.5, { String(format: "%.2f", $0) }, reset: 1, clip) {
-                $0.video.color.contrast = $1
+            .disabled(animated && time == nil)
+        }
+        return Section(animated ? "Color Correction (at Playhead)" : "Color Correction") {
+            colorSlider("Exposure", color.exposure, -2...2, { String(format: "%+.2f EV", $0) }, reset: 0, \.exposure)
+            colorSlider("Contrast", color.contrast, 0.5...1.5, { String(format: "%.2f", $0) }, reset: 1, \.contrast)
+            colorSlider("Saturation", color.saturation, 0...2, { String(format: "%.2f", $0) }, reset: 1, \.saturation)
+            colorSlider("Temperature", color.temperature, -2000...2000, { String(format: "%+.0f K", $0) }, reset: 0, \.temperature)
+            colorSlider("Tint", color.tint, -100...100, { String(format: "%+.0f", $0) }, reset: 0, \.tint)
+            if !animated {
+                Button("Reset Color") { update(clip, "Reset Color") { $0.color = ColorAdjustments() } }
+                    .disabled(color.isNeutral)
+            } else if time == nil {
+                Text("Move the playhead onto the clip to change its keyframes.").font(.caption).foregroundStyle(.secondary)
             }
-            slider("Saturation", color.saturation, 0...2, { String(format: "%.2f", $0) }, reset: 1, clip) {
-                $0.video.color.saturation = $1
-            }
-            slider("Temperature", color.temperature, -2000...2000, { String(format: "%+.0f K", $0) }, reset: 0, clip) {
-                $0.video.color.temperature = $1
-            }
-            slider("Tint", color.tint, -100...100, { String(format: "%+.0f", $0) }, reset: 0, clip) {
-                $0.video.color.tint = $1
-            }
-            Button("Reset Color") { update(clip, "Reset Color") { $0.color = ColorAdjustments() } }
-                .disabled(color.isNeutral)
         }
     }
 

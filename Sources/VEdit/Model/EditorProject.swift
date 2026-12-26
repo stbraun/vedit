@@ -25,6 +25,7 @@ final class EditorProject {
         var media: [URL] = []
         var freezes: [Double?] = []
         var voiceOvers: [OverlayTiming] = []
+        var audioCuts: [Double?] = []
     }
 
     /// What of an overlay changes the composition's tracks.
@@ -84,6 +85,8 @@ final class EditorProject {
     private(set) var captions = Captions()
     var subtitles: [Subtitle] { captions.subtitles }
     var chapters: [Chapter] { captions.chapters }
+    /// Notes pinned to moments of the timeline (for the editor only; never exported).
+    private(set) var markers: [Marker] = []
     var selectedSubtitleID: Subtitle.ID? {
         didSet { if selectedSubtitleID != nil { selectedTitleID = nil; selectedOverlayID = nil; selectedVoiceOverID = nil } }
     }
@@ -113,6 +116,8 @@ final class EditorProject {
     }
     /// All selected clips (⌘-click or ⇧-click on the timeline adds to it).
     private(set) var selectedClipIDs: Set<Clip.ID> = []
+    /// Set while the preview asks for a subject to follow (see `requestFollow(_:)`).
+    var followRequest: FollowTarget?
     /// Settings taken with Copy Clip Settings.
     private(set) var copiedClipSettings: ClipSettings?
     /// Media imported into the project (the media bin), kept when it is no longer used on the
@@ -125,7 +130,8 @@ final class EditorProject {
         /// 0...1, or nil while unknown.
         var progress: Double?
     }
-    private(set) var activity: Activity?
+    /// Set by long operations, including those in extensions (EditorProject+Motion).
+    var activity: Activity?
     var errorMessage: String?
     var isImporterPresented = false
     /// Whether files picked in the importer replace or extend the project.
@@ -192,7 +198,8 @@ final class EditorProject {
                     speeds: clips.map(\.speed), speedRamps: clips.map(\.speedRamp), transitions: clips.map(\.transition),
                     overlays: overlays.map { OverlayTiming(id: $0.id, start: $0.start, range: $0.clip.sourceRange) },
                     media: clips.map(\.asset.url), freezes: clips.map(\.freezeDuration),
-                    voiceOvers: voiceOvers.map { OverlayTiming(id: $0.id, start: $0.start, range: $0.sourceRange) })
+                    voiceOvers: voiceOvers.map { OverlayTiming(id: $0.id, start: $0.start, range: $0.sourceRange) },
+                    audioCuts: clips.map(\.audioCutOffset))
     }
 
     var videoKey: VideoKey {
@@ -305,6 +312,7 @@ final class EditorProject {
                 titles = []
                 selectedTitleID = nil
                 captions = Captions()
+                markers = []
                 selectedSubtitleID = nil
                 voiceOvers = []
                 ducking = Ducking()
@@ -617,6 +625,19 @@ final class EditorProject {
         }
     }
 
+    /// Applies a roll, slip or slide edit as one undo step. Titles and other timed items stay
+    /// with the pictures under them, except for a slip, which keeps every clip where it is.
+    func apply(_ proposal: TrimProposal, undoName: String, keepsItemsInPlace: Bool = false) {
+        let changed = proposal.ranges.filter { id, range in clips.contains { $0.id == id && $0.sourceRange != range } }
+        guard !changed.isEmpty else { return }
+        recordUndo(undoName)
+        let old = segments
+        for index in clips.indices {
+            if let range = changed[clips[index].id] { clips[index].sourceRange = range }
+        }
+        if !keepsItemsInPlace { remapTitles(from: old) }
+    }
+
     /// Cuts off everything before the frame at `time` (timeline time) in the clip under it.
     func trimStart(at time: CMTime) {
         guard let segment = segment(at: time), !segment.clip.isFreezeFrame else { return }
@@ -656,9 +677,11 @@ final class EditorProject {
             voiceOvers: voiceOvers.isEmpty ? nil : voiceOvers.map {
                 ProjectFile.VoiceOverEntry(id: $0.id, media: .init($0.url, projectDirectory: directory), start: $0.start,
                                            sourceStart: .init($0.sourceRange.start),
-                                           sourceDuration: .init($0.sourceRange.duration), audio: $0.audio)
+                                           sourceDuration: .init($0.sourceRange.duration), audio: $0.audio,
+                                           isDetachedSound: $0.isDetachedSound ? true : nil)
             },
             ducking: ducking == Ducking() ? nil : ducking,
+            markers: markers.isEmpty ? nil : markers,
             bin: unusedBinURLs.isEmpty ? nil : unusedBinURLs.map { .init($0, projectDirectory: directory) })
     }
 
@@ -780,6 +803,7 @@ final class EditorProject {
                 voiceOver.sourceRange = CMTimeRange(start: entry.sourceStart.cmTime, duration: entry.sourceDuration.cmTime)
                     .intersection(CMTimeRange(start: .zero, duration: voiceOver.fileDuration))
                 voiceOver.audio = entry.audio
+                voiceOver.isDetachedSound = entry.isDetachedSound ?? false
                 loadedVoiceOvers.append(voiceOver)
             } catch {
                 problems.append("“\(entry.media.fileName)”: \(error.localizedDescription)")
@@ -797,6 +821,7 @@ final class EditorProject {
         titles = file.titles
         overlays = loadedOverlays
         captions = file.captions ?? Captions()
+        markers = (file.markers ?? []).sorted { $0.time < $1.time }
         selectedSubtitleID = nil
         outputSize = file.outputSize
         outputFrameRate = file.outputFrameRate
@@ -837,6 +862,7 @@ final class EditorProject {
         titles = []
         overlays = []
         captions = Captions()
+        markers = []
         voiceOvers = []
         ducking = Ducking()
         selectedVoiceOverID = nil
@@ -867,6 +893,9 @@ final class EditorProject {
         }
         for index in captions.chapters.indices {
             captions.chapters[index].time = min(max(captions.chapters[index].time, 0), max(total, 0))
+        }
+        for index in markers.indices {
+            markers[index].time = min(max(markers[index].time, 0), max(total, 0))
         }
         for index in titles.indices {
             let duration = min(max(titles[index].duration, TitleOverlay.minDuration), max(total, TitleOverlay.minDuration))
@@ -922,6 +951,7 @@ final class EditorProject {
             right.speedRamp = ramp.slice(cut...1)
         }
         left.transition = nil
+        left.audioCutOffset = nil
         left.video.fadeOut = 0
         left.audio.fadeOut = 0
         right.video.fadeIn = 0
@@ -1008,6 +1038,7 @@ final class EditorProject {
         titles.removeAll { $0.start >= range.start.seconds - 1e-6 && $0.end <= range.end.seconds + 1e-6 }
         captions.subtitles.removeAll { $0.start >= range.start.seconds - 1e-6 && $0.end <= range.end.seconds + 1e-6 }
         captions.chapters.removeAll { $0.time >= range.start.seconds - 1e-6 && $0.time < range.end.seconds - 1e-6 }
+        markers.removeAll { $0.time >= range.start.seconds - 1e-6 && $0.time < range.end.seconds - 1e-6 }
         clips = result
         remapTitles(from: old)
         if let id = selectedClipID, !clips.contains(where: { $0.id == id }) {
@@ -1022,7 +1053,8 @@ final class EditorProject {
     /// delete, speed, transitions). A title keeps its length unless part of what it covered was
     /// removed; one whose clip was removed lands where that clip used to start.
     private func remapTitles(from old: [Segment]) {
-        guard !titles.isEmpty || !overlays.isEmpty || !captions.isEmpty || !voiceOvers.isEmpty, !old.isEmpty else { return }
+        guard !titles.isEmpty || !overlays.isEmpty || !captions.isEmpty || !voiceOvers.isEmpty || !markers.isEmpty,
+              !old.isEmpty else { return }
         let new = segments
         let total = max(totalDuration.seconds, 0)
 
@@ -1081,6 +1113,9 @@ final class EditorProject {
         }
         for index in captions.chapters.indices {
             captions.chapters[index].time = min(max(map(captions.chapters[index].time), 0), total)
+        }
+        for index in markers.indices {
+            markers[index].time = min(max(map(markers[index].time), 0), total)
         }
         for index in voiceOvers.indices {
             voiceOvers[index].start = min(max(map(voiceOvers[index].start), 0), max(total - VoiceOver.minDuration, 0))
@@ -1395,6 +1430,25 @@ final class EditorProject {
         return title.id
     }
 
+    /// Adds a shape (drawn like a title) at `time` and selects it.
+    @discardableResult
+    func addShape(at time: Double, kind: ShapeGraphic.Kind = .rectangle) -> TitleOverlay.ID? {
+        let total = totalDuration.seconds
+        guard total > TitleOverlay.minDuration else { return nil }
+        let start = min(max(time, 0), total - TitleOverlay.minDuration)
+        recordUndo("Add Shape")
+        var title = TitleOverlay(text: "", start: start, duration: min(3, total - start))
+        title.shape = ShapeGraphic(kind: kind, height: kind == .arrow ? 0.1 : 0.2)
+        let accent = RGBColor.accentBlue
+        if kind != .arrow { title.red = 1; title.green = 0.85; title.blue = 0.1 } else {
+            title.red = accent.red; title.green = accent.green; title.blue = accent.blue
+        }
+        title.showsBackground = false
+        titles.append(title)
+        selectedTitleID = title.id
+        return title.id
+    }
+
     /// Changes a title; undo works as for `updateClip(_:undoName:_:)`. Timing is kept inside the video.
     func updateTitle(_ id: TitleOverlay.ID, undoName: String?, _ change: (inout TitleOverlay) -> Void) {
         guard let index = titles.firstIndex(where: { $0.id == id }) else { return }
@@ -1454,6 +1508,17 @@ final class EditorProject {
 
     /// Changes a voice-over; undo works as for `updateClip(_:undoName:_:)`. Its timing is kept
     /// inside the video and the file.
+    /// Adds a clip's detached sound and mutes the clip, in one undo step.
+    func insertDetachedSound(_ voiceOver: VoiceOver, mutingClip id: Clip.ID) {
+        guard let index = clips.firstIndex(where: { $0.id == id }) else { return }
+        recordUndo("Detach Audio")
+        // Split edits stay: they still decide where the neighbours' sound starts and ends.
+        clips[index].audio.isMuted = true
+        voiceOvers.append(voiceOver)
+        selectedVoiceOverID = voiceOver.id
+        analyses.request(voiceOver.url)
+    }
+
     func updateVoiceOver(_ id: VoiceOver.ID, undoName: String?, _ change: (inout VoiceOver) -> Void) {
         guard let index = voiceOvers.firstIndex(where: { $0.id == id }) else { return }
         let old = voiceOvers[index]
@@ -1621,6 +1686,71 @@ final class EditorProject {
         captions.chapters.remove(at: index)
     }
 
+    // MARK: Markers
+
+    /// Adds a marker at `time` (timeline seconds), or returns the one already there.
+    @discardableResult
+    func addMarker(at time: Double, note: String = "") -> Marker.ID? {
+        guard !isEmpty else { return nil }
+        let time = min(max(time, 0), totalDuration.seconds)
+        if let existing = markers.first(where: { abs($0.time - time) < 0.01 }) { return existing.id }
+        recordUndo("Add Marker")
+        let marker = Marker(time: time, note: note)
+        markers.append(marker)
+        markers.sort { $0.time < $1.time }
+        return marker.id
+    }
+
+    func updateMarker(_ id: Marker.ID, undoName: String?, _ change: (inout Marker) -> Void) {
+        guard let index = markers.firstIndex(where: { $0.id == id }) else { return }
+        var marker = markers[index]
+        change(&marker)
+        marker.time = min(max(marker.time, 0), totalDuration.seconds)
+        guard marker != markers[index] else { return }
+        if let undoName { recordUndo(undoName) }
+        markers[index] = marker
+        markers.sort { $0.time < $1.time }
+    }
+
+    func removeMarker(_ id: Marker.ID) {
+        guard let index = markers.firstIndex(where: { $0.id == id }) else { return }
+        recordUndo("Remove Marker")
+        markers.remove(at: index)
+    }
+
+    func removeAllMarkers() {
+        guard !markers.isEmpty else { return }
+        recordUndo("Remove All Markers")
+        markers = []
+    }
+
+    /// Splits clip `id` at the music's beats inside it (every `every`th beat), as one undo step.
+    /// Returns the number of cuts made.
+    @discardableResult
+    func splitAtBeats(_ id: Clip.ID, every: Int = 1) -> Int {
+        guard let segment = segments.first(where: { $0.id == id }), !segment.clip.isFreezeFrame else { return 0 }
+        let start = segment.start.seconds, end = segment.end.seconds
+        let margin = max(segment.clip.frameDuration.seconds * 2, 0.1)
+        let beats = musicBeats.enumerated()
+            .filter { $0.offset % max(every, 1) == 0 }.map(\.element)
+            .filter { $0 > start + margin && $0 < end - margin }
+        guard !beats.isEmpty else { return 0 }
+        let undoCount = undoStack.count
+        var cuts = 0
+        // From the end, so the times before each cut stay where they were.
+        for beat in beats.reversed() where split(at: Timecode.time(seconds: beat)) { cuts += 1 }
+        // One undo step for all the cuts.
+        if cuts > 1, undoStack.count == undoCount + cuts {
+            let first = undoStack[undoCount]
+            undoStack.removeLast(cuts)
+            undoStack.append(("Split at Beats", first.snapshot))
+            changeCount -= cuts - 1
+        } else if cuts == 1 {
+            undoStack[undoStack.count - 1].name = "Split at Beats"
+        }
+        return cuts
+    }
+
     // MARK: Audio
 
     func setMusic(url: URL) async {
@@ -1682,6 +1812,7 @@ final class EditorProject {
         let titles: [TitleOverlay]
         let overlays: [Overlay]
         let captions: Captions
+        let markers: [Marker]
         let voiceOvers: [VoiceOver]
         let ducking: Ducking
         let binURLs: [URL]
@@ -1714,7 +1845,7 @@ final class EditorProject {
 
     private var currentSnapshot: Snapshot {
         Snapshot(clips: clips, selectedClipID: selectedClipID, music: music, normalization: normalization, titles: titles,
-                 overlays: overlays, captions: captions, voiceOvers: voiceOvers, ducking: ducking,
+                 overlays: overlays, captions: captions, markers: markers, voiceOvers: voiceOvers, ducking: ducking,
                  binURLs: binURLs)
     }
 
@@ -1741,6 +1872,7 @@ final class EditorProject {
         titles = snapshot.titles
         overlays = snapshot.overlays
         captions = snapshot.captions
+        markers = snapshot.markers
         voiceOvers = snapshot.voiceOvers
         ducking = snapshot.ducking
         binURLs = snapshot.binURLs
@@ -1773,6 +1905,7 @@ struct ProjectSnapshot {
             || clips.contains { !$0.audio.isNeutral || $0.changesSpeed || $0.isReversed || $0.isFreezeFrame }
             || overlays.contains(where: \.isAudible)
             || clips.indices.contains { TimelineLayout.transitionDuration(after: $0, in: clips) > 0 }
+            || clips.indices.contains { TimelineLayout.audioCutOffset(after: $0, in: clips) != 0 }
     }
 
     /// Whether the picture differs from the sources (processing, speed, transitions or titles),
@@ -1793,6 +1926,8 @@ struct ClipSettings: Equatable {
     var transition: Transition?
     /// Only for freeze frames: how long the frame is held. Setting it on another clip does nothing.
     var freezeDuration: Double?
+    /// J- or L-cut to the next clip.
+    var audioCutOffset: Double?
 
     init(_ clip: Clip) {
         audio = clip.audio
@@ -1801,6 +1936,7 @@ struct ClipSettings: Equatable {
         speedRamp = clip.speedRamp
         transition = clip.transition
         freezeDuration = clip.freezeDuration
+        audioCutOffset = clip.audioCutOffset
     }
 
     func apply(to clip: inout Clip) {
@@ -1809,6 +1945,7 @@ struct ClipSettings: Equatable {
         clip.speed = speed
         clip.speedRamp = clip.isFreezeFrame ? nil : speedRamp
         clip.transition = transition
+        clip.audioCutOffset = audioCutOffset == 0 ? nil : audioCutOffset
         if clip.isFreezeFrame, let freezeDuration { clip.freezeDuration = freezeDuration }
     }
 }

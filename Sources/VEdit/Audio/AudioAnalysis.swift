@@ -11,6 +11,10 @@ struct AudioAnalysis: Sendable, Equatable {
     /// K-weighted mean square per 100 ms, summed over channels (ITU-R BS.1770 channel weights 1.0).
     let loudnessBlocks: [Double]
     let duration: Double
+    /// Onset strength per `BeatDetector.hop`: the rise in high-emphasis energy (for beats).
+    var onsets: [Float] = []
+    /// Beats found in the onsets (music only uses them).
+    var beats: BeatGrid?
 
     static let peakBinsPerSecond = 200.0
     static let loudnessBlockDuration = 0.1
@@ -175,6 +179,12 @@ enum AudioAnalyzer {
         private var blockSum = 0.0
         private var blockFrames = 0
         private var totalFrames = 0
+        private let framesPerHop: Int
+        private var hopSum = 0.0
+        private var hopFrames = 0
+        private var previousMono = 0.0
+        private var previousLogEnergy: Double?
+        private var onsets: [Float] = []
 
         init(sampleRate: Double, channels: Int) {
             self.sampleRate = sampleRate
@@ -182,6 +192,7 @@ enum AudioAnalyzer {
             filters = Array(repeating: KWeightingFilter(sampleRate: sampleRate), count: channels)
             framesPerPeakBin = max(1, Int((sampleRate / AudioAnalysis.peakBinsPerSecond).rounded()))
             framesPerBlock = max(1, Int((sampleRate * AudioAnalysis.loudnessBlockDuration).rounded()))
+            framesPerHop = max(1, Int((sampleRate * BeatDetector.hop).rounded()))
         }
 
         mutating func add(interleaved samples: [Float]) {
@@ -189,11 +200,26 @@ enum AudioAnalyzer {
             samples.withUnsafeBufferPointer { buffer in
                 for frame in 0..<frames {
                     var energy = 0.0
+                    var mono = 0.0
                     for channel in 0..<channels {
                         let sample = buffer[frame * channels + channel]
+                        mono += Double(sample)
                         currentPeak = max(currentPeak, abs(sample))
                         let weighted = filters[channel].process(Double(sample))
                         energy += weighted * weighted
+                    }
+                    // Pre-emphasis favours the clicks of drums over sustained low notes.
+                    mono /= Double(channels)
+                    let emphasized = mono - 0.97 * previousMono
+                    previousMono = mono
+                    hopSum += emphasized * emphasized
+                    hopFrames += 1
+                    if hopFrames == framesPerHop {
+                        let logEnergy = log10(hopSum / Double(framesPerHop) + 1e-9)
+                        onsets.append(Float(max(0, logEnergy - (previousLogEnergy ?? logEnergy))))
+                        previousLogEnergy = logEnergy
+                        hopSum = 0
+                        hopFrames = 0
                     }
                     blockSum += energy
                     blockFrames += 1
@@ -220,7 +246,9 @@ enum AudioAnalyzer {
                 peaks: peaks,
                 peakBinDuration: Double(framesPerPeakBin) / sampleRate,
                 loudnessBlocks: blocks,
-                duration: Double(totalFrames) / sampleRate)
+                duration: Double(totalFrames) / sampleRate,
+                onsets: onsets,
+                beats: BeatDetector.beats(onsets: onsets))
         }
     }
 }

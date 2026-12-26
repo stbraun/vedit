@@ -17,6 +17,8 @@ struct OverlayLayout: Hashable, Sendable, Codable {
     /// Position, size and opacity at moments of the overlay (seconds from its start). With
     /// keyframes these values are animated between them; without, the fixed values above apply.
     var keyframes: [OverlayKeyframe]?
+    /// Moves the overlay along with a subject tracked in the video (added in 0.4).
+    var follow: FollowPath?
 
     static let widthRange: ClosedRange<Double> = 0.05...1
     /// Distance of the corner presets from the edges, as a fraction of the output height.
@@ -101,13 +103,19 @@ struct OverlayLayout: Hashable, Sendable, Codable {
 
     /// The layout as it is `time` seconds into the overlay (keyframed values filled in).
     func resolved(at time: Double) -> OverlayLayout {
-        guard isAnimated else { return self }
         var layout = self
-        let current = values(at: time)
-        layout.centerX = current.centerX
-        layout.centerY = current.centerY
-        layout.width = current.width
-        layout.opacity = current.opacity
+        if isAnimated {
+            let current = values(at: time)
+            layout.centerX = current.centerX
+            layout.centerY = current.centerY
+            layout.width = current.width
+            layout.opacity = current.opacity
+        }
+        if let follow {
+            let offset = follow.offset(at: time)
+            layout.centerX += offset.dx
+            layout.centerY += offset.dy
+        }
         return layout
     }
 

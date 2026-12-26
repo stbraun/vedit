@@ -12,6 +12,10 @@ struct ClipRender: Sendable {
     /// The clip's place on the timeline, in seconds (for fades).
     let timelineStart: Double
     let timelineDuration: Double
+    /// Timeline → media time, for paths measured in the media.
+    var clock: SourceClock? = nil
+
+    func mediaTime(at time: Double) -> Double { clock?.mediaTime(at: time) ?? time - timelineStart }
 }
 
 /// What the renderer needs to draw one overlay at a given time.
@@ -23,6 +27,8 @@ struct OverlayRender: Sendable {
     /// The overlay's place on the timeline, in seconds.
     let start: Double
     let duration: Double
+    /// Media time at the overlay's start.
+    var sourceStart: Double = 0
 }
 
 /// The image-processing pipeline, as pure Core Image functions. Images use Core Image coordinates
@@ -32,15 +38,23 @@ enum FrameRenderer {
 
     /// orientation → crop → rotate/flip → blur → colour → grade → look/LUT → fit into `renderSize` → fade.
     static func process(_ source: CIImage, clip: ClipRender, renderSize: CGSize, time: Double) -> CIImage {
+        let mediaTime = clip.mediaTime(at: time)
         var image = orient(source, transform: clip.sourceTransform)
+        if let stabilization = clip.video.stabilization { image = stabilize(image, stabilization, time: mediaTime) }
+        // Tracked regions were measured in the uncropped, unrotated picture; the others are placed
+        // in the cropped one.
+        if let tracked = clip.video.privacyBlur?.trackedPart { image = applyPrivacyBlur(image, tracked, time: mediaTime) }
         image = crop(image, clip.video.crop)
         image = rotateAndFlip(image, rotation: clip.video.rotation,
                               flipHorizontal: clip.video.flipHorizontal, flipVertical: clip.video.flipVertical)
-        if let blur = clip.video.privacyBlur { image = applyPrivacyBlur(image, blur) }
-        image = adjustColor(image, clip.video.color)
+        if let fixed = clip.video.privacyBlur?.fixedPart { image = applyPrivacyBlur(image, fixed) }
+        let animated = clip.video.animation.map { $0.values(at: mediaTime) }
+        if let finish = clip.video.finish { image = denoise(image, finish) }
+        image = adjustColor(image, animated?.color ?? clip.video.color)
         if let grade = clip.video.grade { image = applyGrade(image, grade) }
         image = applyLook(image, look: clip.video.look, lut: clip.video.lut, intensity: clip.video.lookIntensity)
-        let framing = clip.video.motion.map { motion in
+        if let finish = clip.video.finish { image = sharpenAndVignette(image, finish) }
+        let framing = animated.map(\.framing) ?? clip.video.motion.map { motion in
             motion.framing(at: clip.timelineDuration > 0 ? (time - clip.timelineStart) / clip.timelineDuration : 0)
         }
         image = place(image, in: renderSize, mode: clip.video.fit, framing: framing)
@@ -56,16 +70,21 @@ enum FrameRenderer {
         let layout = overlay.layout.resolved(at: time - overlay.start)
         let opacity = layout.opacity(at: time - overlay.start, duration: overlay.duration)
         guard opacity > 0 else { return nil }
+        let mediaTime = overlay.sourceStart + (time - overlay.start)
         var image = orient(source, transform: overlay.sourceTransform)
+        if let stabilization = overlay.video.stabilization { image = stabilize(image, stabilization, time: mediaTime) }
+        if let tracked = overlay.video.privacyBlur?.trackedPart { image = applyPrivacyBlur(image, tracked, time: mediaTime) }
         image = crop(image, overlay.video.crop)
         image = rotateAndFlip(image, rotation: overlay.video.rotation,
                               flipHorizontal: overlay.video.flipHorizontal, flipVertical: overlay.video.flipVertical)
-        if let blur = overlay.video.privacyBlur { image = applyPrivacyBlur(image, blur) }
+        if let fixed = overlay.video.privacyBlur?.fixedPart { image = applyPrivacyBlur(image, fixed) }
         if overlay.video.removesBackground == true { image = removeBackground(image) }
         if let key = overlay.video.chromaKey { image = applyChromaKey(image, key) }
+        if let finish = overlay.video.finish { image = denoise(image, finish) }
         image = adjustColor(image, overlay.video.color)
         if let grade = overlay.video.grade { image = applyGrade(image, grade) }
         image = applyLook(image, look: overlay.video.look, lut: overlay.video.lut, intensity: overlay.video.lookIntensity)
+        if let finish = overlay.video.finish { image = sharpenAndVignette(image, finish) }
         guard image.extent.width > 0, image.extent.height > 0 else { return nil }
 
         let frame = overlayFrame(layout, aspect: image.extent.width / image.extent.height, renderSize: renderSize)
@@ -326,13 +345,52 @@ enum FrameRenderer {
         var result = image
         for title in titles {
             let opacity = title.opacity(at: time)
-            guard opacity > 0, let picture = titleImage(title) else { continue }
-            let origin = titleOrigin(title, size: picture.extent.size, renderSize: renderSize)
-            var placed = picture.transformed(by: CGAffineTransform(translationX: origin.x, y: origin.y))
-            if opacity < 1 {
+            guard opacity > 0 else { continue }
+            let animation = title.animation ?? .fade
+            let entering = title.fadeIn > 0 && time < title.start + min(title.fadeIn, title.duration / 2)
+            // Typewriter: the characters appear one by one instead of fading in.
+            var shown = title
+            if animation == .typewriter, !title.isShape, entering {
+                shown = typed(title, progress: (time - title.start) / min(title.fadeIn, title.duration / 2))
+            }
+            guard let picture = titleImage(shown) else { continue }
+            var origin = titleOrigin(title, size: picture.extent.size, renderSize: renderSize)
+            if let follow = title.follow {
+                let offset = follow.offset(at: time - title.start)
+                origin.x += offset.dx * renderSize.width
+                origin.y -= offset.dy * renderSize.height
+            }
+            // How far in (0...1): eased for movement.
+            let presence = opacity * opacity * (3 - 2 * opacity)
+            var transform = CGAffineTransform.identity
+            if let shape = title.shape, shape.rotation != 0 {
+                let center = CGPoint(x: picture.extent.midX, y: picture.extent.midY)
+                transform = CGAffineTransform(translationX: -center.x, y: -center.y)
+                    .concatenating(CGAffineTransform(rotationAngle: -shape.rotation * .pi / 180))
+                    .concatenating(CGAffineTransform(translationX: center.x, y: center.y))
+            }
+            var alpha = opacity
+            switch animation {
+            case .fade: break
+            case .slideUp: origin.y -= (1 - presence) * renderSize.height * 0.08
+            case .slideLeft: origin.x += (1 - presence) * renderSize.width * 0.3
+            case .pop:
+                // Grows from 70 % with a slight overshoot.
+                let p = opacity, c = 1.7
+                let scale = 0.7 + 0.3 * (1 + (c + 1) * pow(p - 1, 3) + c * pow(p - 1, 2))
+                let center = CGPoint(x: picture.extent.midX, y: picture.extent.midY)
+                transform = transform.concatenating(CGAffineTransform(translationX: -center.x, y: -center.y))
+                    .concatenating(CGAffineTransform(scaleX: scale, y: scale))
+                    .concatenating(CGAffineTransform(translationX: center.x, y: center.y))
+                alpha = min(1, opacity * 2)
+            case .typewriter: if entering { alpha = 1 }
+            }
+            var placed = picture.transformed(by: transform)
+                .transformed(by: CGAffineTransform(translationX: origin.x, y: origin.y))
+            if alpha < 1 {
                 let filter = CIFilter.colorMatrix()
                 filter.inputImage = placed
-                filter.aVector = CIVector(x: 0, y: 0, z: 0, w: CGFloat(opacity))
+                filter.aVector = CIVector(x: 0, y: 0, z: 0, w: CGFloat(alpha))
                 placed = filter.outputImage ?? placed
             }
             result = placed.composited(over: result)
@@ -340,43 +398,90 @@ enum FrameRenderer {
         return result.cropped(to: CGRect(origin: .zero, size: renderSize))
     }
 
+    /// The title with only the first part of its text (and then subtitle) showing.
+    static func typed(_ title: TitleOverlay, progress: Double) -> TitleOverlay {
+        let text = Array(title.text), subtitle = Array(title.subtitle ?? "")
+        let total = text.count + subtitle.count
+        let count = Int((Double(total) * min(max(progress, 0), 1)).rounded(.up))
+        var shown = title
+        shown.text = String(text.prefix(count))
+        shown.subtitle = count > text.count ? String(subtitle.prefix(count - text.count)) : nil
+        // Keep the layout of the full text, so lines don't jump while they fill up.
+        shown.layoutText = .init(text: title.text, subtitle: title.subtitle)
+        return shown
+    }
+
     static func titleOrigin(_ title: TitleOverlay, size: CGSize, renderSize: CGSize) -> CGPoint {
+        if let shape = title.shape {
+            return CGPoint(x: shape.centerX * renderSize.width - size.width / 2,
+                           y: (1 - shape.centerY) * renderSize.height - size.height / 2)
+        }
         let margin = renderSize.height * 0.06
-        let centeredX = (renderSize.width - size.width) / 2
+        let centeredX = title.style == .banner ? 0 : (renderSize.width - size.width) / 2
         switch title.position {
         case .top: return CGPoint(x: centeredX, y: renderSize.height - margin - size.height)
         case .center: return CGPoint(x: centeredX, y: (renderSize.height - size.height) / 2)
         case .bottom: return CGPoint(x: centeredX, y: margin)
-        case .lowerThird: return CGPoint(x: margin * 1.5, y: renderSize.height * 0.18)
+        case .lowerThird: return CGPoint(x: title.style == .banner ? 0 : margin * 1.5, y: renderSize.height * 0.18)
         }
     }
 
-    /// Renders a title's text (and optional background box) at the size it has in `renderSize`.
+    /// Renders a title's text (and optional background box, bar or banner) or its shape at the size
+    /// it has in `renderSize`.
     static func renderTitle(_ title: TitleOverlay, renderSize: CGSize) -> CIImage? {
+        if let shape = title.shape { return renderShape(shape, title: title, renderSize: renderSize) }
         let text = title.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return nil }
+        let subtitle = (title.subtitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let layout = title.layoutText.map { ($0.text.trimmingCharacters(in: .whitespacesAndNewlines),
+                                             ($0.subtitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)) }
+        guard !text.isEmpty || !subtitle.isEmpty || layout != nil else { return nil }
+        let style = title.style ?? .plain
         let fontSize = max(8, title.size * renderSize.height)
-        let font = CTFontCreateUIFontForLanguage(.emphasizedSystem, fontSize, nil)
-            ?? CTFontCreateWithName("Helvetica-Bold" as CFString, fontSize, nil)
         let color = CGColor(srgbRed: title.red, green: title.green, blue: title.blue, alpha: 1)
-        var alignment = title.position == .lowerThird ? CTTextAlignment.left : CTTextAlignment.center
-        let paragraph = withUnsafeBytes(of: &alignment) { bytes in
-            var setting = CTParagraphStyleSetting(spec: .alignment, valueSize: MemoryLayout<CTTextAlignment>.size,
-                                                  value: bytes.baseAddress!)
-            return CTParagraphStyleCreate(&setting, 1)
+        let accent = title.accent ?? .accentBlue
+        let accentColor = CGColor(srgbRed: accent.red, green: accent.green, blue: accent.blue, alpha: 1)
+        let leftAligned = style == .lowerThird || (style == .plain && title.position == .lowerThird)
+
+        func attributed(_ text: String, _ subtitle: String) -> NSAttributedString {
+            let font = CTFontCreateUIFontForLanguage(.emphasizedSystem, fontSize, nil)
+                ?? CTFontCreateWithName("Helvetica-Bold" as CFString, fontSize, nil)
+            let small = CTFontCreateUIFontForLanguage(.system, fontSize * 0.62, nil)
+                ?? CTFontCreateWithName("Helvetica" as CFString, fontSize * 0.62, nil)
+            var alignment = leftAligned ? CTTextAlignment.left : CTTextAlignment.center
+            let paragraph = withUnsafeBytes(of: &alignment) { bytes in
+                var setting = CTParagraphStyleSetting(spec: .alignment, valueSize: MemoryLayout<CTTextAlignment>.size,
+                                                      value: bytes.baseAddress!)
+                return CTParagraphStyleCreate(&setting, 1)
+            }
+            let result = NSMutableAttributedString(string: text, attributes: [
+                NSAttributedString.Key(kCTFontAttributeName as String): font,
+                NSAttributedString.Key(kCTForegroundColorAttributeName as String): color,
+                NSAttributedString.Key(kCTParagraphStyleAttributeName as String): paragraph,
+            ])
+            if !subtitle.isEmpty {
+                result.append(NSAttributedString(string: (text.isEmpty ? "" : "\n") + subtitle, attributes: [
+                    NSAttributedString.Key(kCTFontAttributeName as String): small,
+                    NSAttributedString.Key(kCTForegroundColorAttributeName as String): color.copy(alpha: 0.85) ?? color,
+                    NSAttributedString.Key(kCTParagraphStyleAttributeName as String): paragraph,
+                ]))
+            }
+            return result
         }
-        let attributed = NSAttributedString(string: text, attributes: [
-            NSAttributedString.Key(kCTFontAttributeName as String): font,
-            NSAttributedString.Key(kCTForegroundColorAttributeName as String): color,
-            NSAttributedString.Key(kCTParagraphStyleAttributeName as String): paragraph,
-        ])
-        let framesetter = CTFramesetterCreateWithAttributedString(attributed)
         let maxWidth = renderSize.width * 0.88
-        let textSize = CTFramesetterSuggestFrameSizeWithConstraints(
-            framesetter, CFRange(), nil, CGSize(width: maxWidth, height: .greatestFiniteMagnitude), nil)
-        let padding = title.showsBackground ? fontSize * 0.35 : fontSize * 0.15
-        let width = Int((textSize.width + 2 * padding).rounded(.up))
-        let height = Int((textSize.height + 2 * padding).rounded(.up))
+        func measure(_ string: NSAttributedString) -> CGSize {
+            CTFramesetterSuggestFrameSizeWithConstraints(CTFramesetterCreateWithAttributedString(string), CFRange(), nil,
+                                                         CGSize(width: maxWidth, height: .greatestFiniteMagnitude), nil)
+        }
+        let content = attributed(text, subtitle)
+        // While typing, the box has the size of the full text.
+        let textSize = measure(layout.map { attributed($0.0, $0.1) } ?? content)
+
+        let padding = title.showsBackground || style != .plain ? fontSize * 0.35 : fontSize * 0.15
+        let bar = style == .lowerThird ? fontSize * 0.16 : 0
+        let gap = style == .lowerThird ? fontSize * 0.3 : 0
+        let boxWidth = textSize.width + 2 * padding
+        let width = Int((style == .banner ? renderSize.width : bar + gap + boxWidth).rounded(.up))
+        let height = Int((textSize.height + 2 * padding * (style == .banner ? 1.3 : 1)).rounded(.up))
         guard width > 0, height > 0,
               let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                                       space: CGColorSpace(name: CGColorSpace.sRGB)!,
@@ -384,17 +489,79 @@ enum FrameRenderer {
         else { return nil }
 
         let bounds = CGRect(x: 0, y: 0, width: width, height: height)
-        if title.showsBackground {
-            context.setFillColor(CGColor(gray: 0, alpha: 0.55))
-            context.addPath(CGPath(roundedRect: bounds, cornerWidth: padding, cornerHeight: padding, transform: nil))
-            context.fillPath()
-        } else {
+        var textOrigin = CGPoint(x: padding, y: (CGFloat(height) - textSize.height) / 2)
+        switch style {
+        case .plain:
+            if title.showsBackground {
+                context.setFillColor(CGColor(gray: 0, alpha: 0.55))
+                context.addPath(CGPath(roundedRect: bounds, cornerWidth: padding, cornerHeight: padding, transform: nil))
+                context.fillPath()
+            }
+        case .lowerThird:
+            context.setFillColor(accentColor)
+            context.fill(CGRect(x: 0, y: 0, width: bar, height: CGFloat(height)))
+            if title.showsBackground {
+                context.setFillColor(CGColor(gray: 0, alpha: 0.6))
+                context.fill(CGRect(x: bar + gap, y: 0, width: boxWidth, height: CGFloat(height)))
+            }
+            textOrigin.x = bar + gap + padding
+        case .banner:
+            context.setFillColor(title.showsBackground ? accentColor.copy(alpha: 0.88) ?? accentColor : accentColor)
+            context.fill(bounds)
+            textOrigin.x = (CGFloat(width) - textSize.width) / 2
+        }
+        if style == .plain, !title.showsBackground {
             context.setShadow(offset: CGSize(width: 0, height: -fontSize * 0.04), blur: fontSize * 0.15,
                               color: CGColor(gray: 0, alpha: 0.8))
         }
-        let textRect = CGRect(x: padding, y: padding, width: textSize.width.rounded(.up), height: textSize.height.rounded(.up))
-        let frame = CTFramesetterCreateFrame(framesetter, CFRange(), CGPath(rect: textRect, transform: nil), nil)
+        let textRect = CGRect(origin: textOrigin, size: CGSize(width: textSize.width.rounded(.up), height: textSize.height.rounded(.up)))
+        let frame = CTFramesetterCreateFrame(CTFramesetterCreateWithAttributedString(content), CFRange(),
+                                             CGPath(rect: textRect, transform: nil), nil)
         CTFrameDraw(frame, context)
+        return context.makeImage().map { CIImage(cgImage: $0) }
+    }
+
+    /// A shape in the title colour (filled or outlined), the size it has in `renderSize`.
+    static func renderShape(_ shape: ShapeGraphic, title: TitleOverlay, renderSize: CGSize) -> CIImage? {
+        let line = max(1, shape.lineWidth * renderSize.height)
+        let size = CGSize(width: max(shape.width * renderSize.width, 2), height: max(shape.height * renderSize.height, 2))
+        let width = Int((size.width + 2 * line).rounded(.up)), height = Int((size.height + 2 * line).rounded(.up))
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        let color = CGColor(srgbRed: title.red, green: title.green, blue: title.blue, alpha: 1)
+        context.setFillColor(color)
+        context.setStrokeColor(color)
+        context.setLineWidth(line)
+        context.setLineJoin(.round)
+        context.setLineCap(.round)
+        let box = CGRect(x: line, y: line, width: size.width, height: size.height)
+        let inset = shape.isFilled ? box : box.insetBy(dx: line / 2, dy: line / 2)
+        let path: CGPath
+        switch shape.kind {
+        case .rectangle: path = CGPath(rect: inset, transform: nil)
+        case .roundedRectangle:
+            let radius = min(inset.width, inset.height) * 0.2
+            path = CGPath(roundedRect: inset, cornerWidth: radius, cornerHeight: radius, transform: nil)
+        case .ellipse: path = CGPath(ellipseIn: inset, transform: nil)
+        case .arrow:
+            // Pointing right; a shaft and a head, as an outline or filled.
+            let mutable = CGMutablePath()
+            let midY = box.midY, head = min(box.width * 0.4, box.height * 1.2)
+            let shaft = max(box.height * 0.3, line)
+            mutable.move(to: CGPoint(x: box.minX, y: midY - shaft / 2))
+            mutable.addLine(to: CGPoint(x: box.maxX - head, y: midY - shaft / 2))
+            mutable.addLine(to: CGPoint(x: box.maxX - head, y: box.minY))
+            mutable.addLine(to: CGPoint(x: box.maxX, y: midY))
+            mutable.addLine(to: CGPoint(x: box.maxX - head, y: box.maxY))
+            mutable.addLine(to: CGPoint(x: box.maxX - head, y: midY + shaft / 2))
+            mutable.addLine(to: CGPoint(x: box.minX, y: midY + shaft / 2))
+            mutable.closeSubpath()
+            path = mutable
+        }
+        context.addPath(path)
+        if shape.isFilled { context.fillPath() } else { context.strokePath() }
         return context.makeImage().map { CIImage(cgImage: $0) }
     }
 
@@ -405,5 +572,40 @@ enum FrameRenderer {
         let extent = image.extent
         guard extent.minX != 0 || extent.minY != 0 else { return image }
         return image.transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY))
+    }
+}
+
+extension FrameRenderer {
+    /// Noise reduction (before colour work, so it doesn't amplify the noise).
+    static func denoise(_ image: CIImage, _ finish: PictureFinish) -> CIImage {
+        guard finish.denoise > 0 else { return image }
+        let filter = CIFilter.noiseReduction()
+        filter.inputImage = image.clampedToExtent()
+        filter.noiseLevel = Float(0.005 + 0.045 * min(finish.denoise, 1))
+        filter.sharpness = 0.4
+        return (filter.outputImage ?? image).cropped(to: image.extent)
+    }
+
+    /// Sharpening of fine detail, then a darkening towards the edges of the picture.
+    static func sharpenAndVignette(_ image: CIImage, _ finish: PictureFinish) -> CIImage {
+        var result = image
+        let extent = image.extent
+        if finish.sharpen > 0 {
+            let filter = CIFilter.sharpenLuminance()
+            filter.inputImage = result.clampedToExtent()
+            filter.sharpness = Float(1.5 * min(finish.sharpen, 1))
+            filter.radius = Float(max(1, min(extent.width, extent.height) / 540))
+            result = (filter.outputImage ?? result).cropped(to: extent)
+        }
+        if finish.vignette > 0 {
+            let filter = CIFilter.vignetteEffect()
+            filter.inputImage = result
+            filter.center = CGPoint(x: extent.midX, y: extent.midY)
+            filter.radius = Float(hypot(extent.width, extent.height) / 2 * (1 - 0.35 * min(finish.vignette, 1)))
+            filter.intensity = Float(min(finish.vignette, 1))
+            filter.falloff = 0.6
+            result = (filter.outputImage ?? result).cropped(to: extent)
+        }
+        return result
     }
 }

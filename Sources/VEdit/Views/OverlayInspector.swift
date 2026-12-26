@@ -102,6 +102,13 @@ struct OverlayInspector: View {
         }
         animationSection(overlay, time: time)
         greenScreenSection(overlay)
+        StabilizationSection(video: overlay.clip.video, isMovie: !overlay.clip.showsSinglePicture,
+                             covers: EditorProject.stabilizationCovers(overlay.clip),
+                             onAnalyze: { Task { await project.stabilizeOverlay(overlay.id) } },
+                             onBegin: { project.registerUndo($0) },
+                             onChange: { name, change in
+                                 project.updateOverlay(overlay.id, undoName: name) { change(&$0.clip.video) }
+                             })
         PrivacyBlurSection(video: overlay.clip.video, onBegin: { project.registerUndo($0) },
                            onChange: { name, change in
                                project.updateOverlay(overlay.id, undoName: name) { change(&$0.clip.video) }
@@ -190,6 +197,7 @@ struct OverlayInspector: View {
                     }
                 }
             }
+            FollowControls(target: .overlay(overlay.id), isFollowing: layout.follow != nil)
         }
     }
 

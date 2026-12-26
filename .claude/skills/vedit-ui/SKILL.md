@@ -21,8 +21,21 @@ user-invocable: true
   double-click reset).
 - `TimelineView` lanes are generic (`LaneItem`, `LaneDrag` with move/start/end
   modes, `laneBlock`, `applyLaneDrag`). Titles, overlays, voice-overs and
-  subtitles share them. Chapters are flags on the ruler (`chapterMarker`).
+  subtitles share them. Chapters are flags on the ruler (`chapterMarker`),
+  markers are pins (`markerFlag`, note popover `MarkerEditor`). Beats are
+  ticks in the music row (`beatTicks`, View › Show Beats, `BeatDisplay`).
   Clips have trim handles (`ClipStripView`) with `TrimPreview`.
+- Trim tools (`TrimTool`, header picker and View › Trim Tool, stored under
+  `timelineTrimTool`): ripple trims and reorders; roll uses the handles;
+  slip and slide use the clip body drag. All four keep the project unchanged
+  until the drag ends (`TrimDrag.edit` holds a `TrimProposal`: ranges and
+  shifts for drawing); `TrimPreview.showPair` shows two frames side by side.
+- Split edits: a yellow J/L badge at the cut (`splitEditMarker`); the clip
+  menu has "Split Edit to Next Clip" and "Detach Audio".
+- `ClipStripView` draws the volume keyframe line (drag points, undo on the
+  first change) and picture keyframe diamonds.
+- Following a subject: `project.followRequest` shows `SubjectPickerView`
+  over the preview; dragging a box calls `project.follow`.
 - Snapping (`Timeline/Snapping.swift`, View › Snapping, N): drags and scrubbing
   snap to `project.snapTargets(playhead:excluding:)`; a new lane item must be
   added there and get a `SnapExclusion` case. `snapGuide` draws the line.

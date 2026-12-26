@@ -36,11 +36,17 @@ struct ViewCommands: Commands {
     @AppStorage(Snapping.defaultsKey) private var snapping = true
     @AppStorage(ScopesView.visibleKey) private var showScopes = false
     @AppStorage(MediaBinView.visibleKey) private var showMediaBin = false
+    @AppStorage(BeatDisplay.defaultsKey) private var showBeats = true
+    @AppStorage(TrimTool.defaultsKey) private var trimTool: TrimTool = .ripple
 
     var body: some Commands {
         CommandGroup(before: .toolbar) {
             Toggle("Snapping", isOn: $snapping)
                 .keyboardShortcut("n", modifiers: [])
+            Toggle("Show Beats", isOn: $showBeats)
+            Picker("Trim Tool", selection: $trimTool) {
+                ForEach(TrimTool.allCases) { Text($0.title).tag($0) }
+            }
             Toggle("Show Scopes", isOn: $showScopes)
                 .keyboardShortcut("s", modifiers: [.command, .option])
             Toggle("Show Media Bin", isOn: $showMediaBin)
@@ -212,6 +218,10 @@ struct ClipCommands: Commands {
                 if let selected { Task { await project.splitAtSceneCuts(selected) } }
             }
             .disabled(!canDetectScenes)
+            Button("Detach Audio") {
+                if let selected { Task { await project.detachAudio(selected) } }
+            }
+            .disabled(selected.map { project.detachProblem($0) != nil } ?? true)
             Button(project.selectedClip?.isReversed == true ? "Play Forwards" : "Play Backwards") {
                 if let clip = project.selectedClip { Task { await project.setReversed(clip.id, !clip.isReversed) } }
             }
@@ -230,6 +240,22 @@ struct ClipCommands: Commands {
                 .keyboardShortcut(.delete, modifiers: .shift)
                 .disabled(project.markedRange == nil)
             Divider()
+            Button("Add Marker") { project.addMarker(at: player.currentTime.seconds) }
+                .keyboardShortcut("m", modifiers: [])
+                .disabled(project.isEmpty)
+            Button("Go to Previous Marker") {
+                if let marker = project.marker(before: player.currentTime.seconds) { player.seek(toSeconds: marker.time) }
+            }
+            .keyboardShortcut(.leftArrow, modifiers: .option)
+            .disabled(project.markers.isEmpty)
+            Button("Go to Next Marker") {
+                if let marker = project.marker(after: player.currentTime.seconds) { player.seek(toSeconds: marker.time) }
+            }
+            .keyboardShortcut(.rightArrow, modifiers: .option)
+            .disabled(project.markers.isEmpty)
+            BeatSplitMenu()
+                .environment(project)
+            Divider()
             Button("Move Left") { project.moveSelection(by: -1) }
                 .keyboardShortcut(.leftArrow, modifiers: [.command, .option])
                 .disabled(!project.canMoveSelection(by: -1))
@@ -240,6 +266,15 @@ struct ClipCommands: Commands {
             Button("Add Title at Playhead") { project.addTitle(at: player.currentTime.seconds) }
                 .keyboardShortcut("t")
                 .disabled(project.isEmpty)
+            Menu("Add Shape at Playhead") {
+                ForEach(ShapeGraphic.Kind.allCases) { kind in
+                    Button(kind.title) {
+                        project.addShape(at: player.currentTime.seconds, kind: kind)
+                        project.inspectorTab = .text
+                    }
+                }
+            }
+            .disabled(project.isEmpty)
             Button("Add Overlay at Playhead…") { project.requestOverlayImport(at: player.currentTime.seconds) }
                 .keyboardShortcut("o", modifiers: [.command, .shift])
                 .disabled(project.isEmpty)

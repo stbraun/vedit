@@ -5,13 +5,34 @@ import SwiftUI
 /// voice-overs and ducking.
 struct AudioInspector: View {
     @Environment(EditorProject.self) private var project
+    @Environment(PlayerController.self) private var player
 
     var body: some View {
         Form {
             clipSection
+            if let clip = project.selectedClip, clip.playsAudio,
+               let playhead = ClipPlayhead(clip, project: project, time: player.currentTime.seconds) {
+                VolumeKeyframesSection(settings: clip.audio, playheadMedia: playhead.mediaTime, tolerance: playhead.tolerance,
+                                       timelineTime: playhead.timelineTime(ofMedia:),
+                                       onBegin: { project.registerUndo($0) },
+                                       onChange: { name, change in project.updateAudio(of: clip.id, undoName: name, change) })
+            }
             normalizationSection
             musicSection
             VoiceOverSections()
+            if let voiceOver = project.selectedVoiceOver {
+                let time = player.currentTime.seconds
+                let inside = time >= voiceOver.start - 1e-6 && time <= voiceOver.end + 1e-6
+                let sourceStart = voiceOver.sourceRange.start.seconds
+                VolumeKeyframesSection(settings: voiceOver.audio,
+                                       playheadMedia: inside ? sourceStart + time - voiceOver.start : nil,
+                                       tolerance: 1.0 / 60,
+                                       timelineTime: { voiceOver.start + $0 - sourceStart },
+                                       onBegin: { project.registerUndo($0) },
+                                       onChange: { name, change in
+                                           project.updateVoiceOver(voiceOver.id, undoName: name) { change(&$0.audio) }
+                                       })
+            }
         }
         .formStyle(.grouped)
     }
@@ -37,6 +58,7 @@ struct AudioInspector: View {
                                           normalizationDB: project.normalizationGainDB(for: clip)))
                             .foregroundStyle(.secondary)
                     }
+                    splitEditControls(clip)
                 } else if clip.isFreezeFrame {
                     Text("A freeze frame has no sound.").foregroundStyle(.secondary)
                 } else if clip.isReversed, clip.hasAudio {
@@ -52,6 +74,32 @@ struct AudioInspector: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
         }
+    }
+
+    /// J- and L-cuts at the cut to the next clip, and detaching the sound.
+    @ViewBuilder
+    private func splitEditControls(_ clip: Clip) -> some View {
+        let index = project.clips.firstIndex { $0.id == clip.id } ?? 0
+        let isLast = index == project.clips.count - 1
+        if !isLast, clip.transition == nil {
+            let effective = TimelineLayout.audioCutOffset(after: index, in: project.clips)
+            InspectorSlider(title: "Split edit", value: clip.audioCutOffset ?? 0, range: -3...3,
+                            format: { value in
+                                value == 0 ? "cut" : String(format: value < 0 ? "J %.1f s" : "L %.1f s", abs(value))
+                            },
+                            reset: 0, onBegin: { project.registerUndo($0) },
+                            onChange: { name, value in
+                                let snapped = (value * 10).rounded() / 10
+                                project.updateClip(clip.id, undoName: name) { $0.audioCutOffset = snapped == 0 ? nil : snapped }
+                            })
+            Text(effective == 0 && (clip.audioCutOffset ?? 0) != 0
+                 ? "Not possible here: the media has no more sound before or after the cut."
+                 : "Left: the next clip's sound starts early (J-cut). Right: this clip's sound goes on under the next clip (L-cut).")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        Button("Detach Audio") { Task { await project.detachAudio(clip.id) } }
+            .disabled(project.detachProblem(clip.id) != nil)
+            .help(project.detachProblem(clip.id) ?? "Move the sound to its own item under the clips, to move or trim it separately.")
     }
 
     // MARK: Normalization

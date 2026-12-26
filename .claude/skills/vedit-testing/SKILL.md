@@ -37,5 +37,9 @@ user-invocable: true
 - Speech recognition tests return early when the locale's model isn't
   installed (`SpeechTranscriber.installedLocales`); never download in a test.
 - Bound loops that wait for analysis or export, so a bug fails instead of hanging.
+- Synthetic media: `SyntheticMovie` (MotionTests) writes a movie from a frame
+  closure (shaky textures, a moving square); `ClickTrack` (BeatMarkerTests)
+  writes a WAV with clicks at a tempo. `CIRandomGenerator` repeats every
+  256 px: enlarge its noise, or registration finds the period instead of the motion.
 - `VersionTests` keeps the version file, Info.plist, LICENSE, About panel and
   help shortcut table consistent.
