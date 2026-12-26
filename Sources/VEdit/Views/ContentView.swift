@@ -46,9 +46,6 @@ struct ContentView: View {
                 Text(project.errorMessage ?? "")
             }
             // Files opened from Finder ("Open With", double-click, dock drop).
-            .onOpenURL { url in
-                Task { await ProjectDocument.receive([url], into: project) }
-            }
             .task(id: project.sequenceKey) {
                 await rebuildPlayback()
             }
