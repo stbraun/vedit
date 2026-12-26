@@ -16,8 +16,9 @@ struct JoinTests {
         #expect(abs(sequence.duration.seconds - 14) < 0.1)
         #expect(sequence.renderSize == CGSize(width: 1280, height: 720))
         #expect(sequence.isPassthroughCompatible)
-        #expect(sequence.composition.tracks(withMediaType: .video).count == 1)
-        #expect(sequence.composition.tracks(withMediaType: .audio).count == 1)
+        // Two clips alternate between two tracks of each kind (so transitions can overlap them).
+        #expect(sequence.composition.tracks(withMediaType: .video).count == 2)
+        #expect(sequence.composition.tracks(withMediaType: .audio).count == 2)
     }
 
     @Test func mixedFormatsNeedReencoding() async throws {
@@ -74,9 +75,12 @@ struct JoinTests {
     @Test func letterboxesSmallerAspectRatio() async throws {
         // 640×480 (4:3) into 1280×720: scaled by 1.5 to 960×720, centered with 160 pt bars.
         let small = try await clips(Fixtures.sampleSmall)[0]
-        let transform = SequenceBuilder.fitTransform(for: small, into: CGSize(width: 1280, height: 720))
-        let frame = CGRect(origin: .zero, size: small.trackSize).applying(transform)
+        let transform = FrameRenderer.placement(of: small.naturalSize, in: CGSize(width: 1280, height: 720), mode: .fit)
+        let frame = CGRect(origin: .zero, size: small.naturalSize).applying(transform)
         #expect(frame == CGRect(x: 160, y: 0, width: 960, height: 720))
+        let filled = CGRect(origin: .zero, size: small.naturalSize)
+            .applying(FrameRenderer.placement(of: small.naturalSize, in: CGSize(width: 1280, height: 720), mode: .fill))
+        #expect(filled == CGRect(x: 0, y: -120, width: 1280, height: 960), "fill crops top and bottom instead")
     }
 
     @Test func exportsPassthrough() async throws {

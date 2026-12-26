@@ -36,10 +36,21 @@ struct Clip: Identifiable {
     let hasAudio: Bool
     var sourceRange: CMTimeRange
     var audio = AudioSettings()
+    var video = VideoSettings()
+    /// Playback speed: 0.5 = half speed (twice as long on the timeline).
+    var speed: Double = 1
+    /// How this clip hands over to the next one; `nil` for a hard cut.
+    var transition: Transition?
 
     var name: String { url.lastPathComponent }
     /// Duration of the used part of the source.
     var usedDuration: CMTime { sourceRange.duration }
+    /// Length on the timeline: the used part at the clip's speed.
+    var timelineDuration: CMTime {
+        // On the 600 000 timescale used for all timeline maths. (CMTimeMultiplyByFloat64 gives a
+        // 1e9 timescale; with that, exporting two clips after a sped-up one never finished.)
+        speed == 1 ? usedDuration : Timecode.time(seconds: usedDuration.seconds / speed)
+    }
     var aspectRatio: Double { naturalSize.height > 0 ? naturalSize.width / naturalSize.height : 16.0 / 9.0 }
 
     // MARK: Trimming

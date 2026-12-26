@@ -50,6 +50,13 @@ struct ContentView: View {
                 // Level changes only swap the audio mix; playback continues.
                 if let sequence { player.setAudioMix(audioMix(for: sequence)) }
             }
+            .task(id: project.videoKey) {
+                // Picture settings and titles only swap the video composition.
+                guard let current = sequence else { return }
+                let updated = current.withVideoComposition(for: project.snapshot)
+                sequence = updated
+                player.setVideoComposition(updated.videoComposition)
+            }
             .navigationTitle(title)
     }
 
@@ -60,15 +67,15 @@ struct ContentView: View {
         } else {
             editor
                 .inspector(isPresented: $showInspector) {
-                    AudioInspector()
-                        .inspectorColumnWidth(min: 280, ideal: 320, max: 420)
+                    InspectorView()
+                        .inspectorColumnWidth(min: 300, ideal: 340, max: 440)
                 }
                 .toolbar {
                     ToolbarItem(placement: .primaryAction) {
                         Button { showInspector.toggle() } label: {
-                            Label("Audio Inspector", systemImage: "slider.horizontal.3")
+                            Label("Inspector", systemImage: "slider.horizontal.3")
                         }
-                        .help("Show or hide the audio inspector (⌥⌘I)")
+                        .help("Show or hide the inspector (⌥⌘I)")
                         .keyboardShortcut("i", modifiers: [.command, .option])
                     }
                 }
@@ -113,7 +120,7 @@ struct ContentView: View {
         let ids = Set(clips.map(\.id))
         let keepPosition = !ids.isDisjoint(with: playbackClipIDs)
         do {
-            let sequence = try await SequenceBuilder.build(clips, music: project.music, format: project.outputFormat)
+            let sequence = try await SequenceBuilder.build(project.snapshot, format: project.outputFormat)
             guard !Task.isCancelled else { return }
             player.load(sequence, audioMix: audioMix(for: sequence), keepPosition: keepPosition)
             self.sequence = sequence

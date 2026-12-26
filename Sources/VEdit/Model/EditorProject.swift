@@ -6,20 +6,7 @@ import Observation
 @MainActor
 @Observable
 final class EditorProject {
-    /// A clip's place on the joined timeline.
-    struct Segment: Identifiable {
-        let clip: Clip
-        let start: CMTime
-        var id: Clip.ID { clip.id }
-        var duration: CMTime { clip.usedDuration }
-        var end: CMTime { start + duration }
-        var timeRange: CMTimeRange { CMTimeRange(start: start, duration: duration) }
-
-        /// The source time shown at `time` on the joined timeline.
-        func sourceTime(at time: CMTime) -> CMTime {
-            clip.sourceRange.start + (time - start)
-        }
-    }
+    typealias Segment = TimelineSegment
 
     enum TrimEdge { case start, end }
 
@@ -30,6 +17,15 @@ final class EditorProject {
         var format: OutputFormat?
         var musicID: MusicTrack.ID?
         var musicLoops = false
+        var speeds: [Double] = []
+        var transitions: [Transition?] = []
+    }
+
+    /// Changes whenever the picture processing or titles change; only the video composition is
+    /// rebuilt when it does.
+    struct VideoKey: Equatable {
+        var clips: [VideoSettings] = []
+        var titles: [TitleOverlay] = []
     }
 
     /// Changes whenever the audio levels change; only the audio mix is rebuilt when it does.
@@ -43,9 +39,23 @@ final class EditorProject {
 
     enum ImportMode { case replace, append, music }
 
+    enum InspectorTab: String, CaseIterable, Identifiable {
+        case video, audio, text
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .video: "Video"
+            case .audio: "Audio"
+            case .text: "Text"
+            }
+        }
+    }
+
     private(set) var clips: [Clip] = []
     private(set) var music: MusicTrack?
     private(set) var normalization = Normalization()
+    private(set) var titles: [TitleOverlay] = []
+    var selectedTitleID: TitleOverlay.ID?
     let analyses = AudioAnalysisStore()
     var selectedClipID: Clip.ID?
     private(set) var isLoading = false
@@ -54,6 +64,7 @@ final class EditorProject {
     /// Whether files picked in the importer replace or extend the project.
     private(set) var importMode: ImportMode = .replace
     var isExportPresented = false
+    var inspectorTab: InspectorTab = .video
 
     /// Where the playhead should go once playback has been rebuilt after an edit.
     var pendingPlayhead: CMTime?
@@ -72,23 +83,22 @@ final class EditorProject {
     var selectedIndex: Int? { clips.firstIndex { $0.id == selectedClipID } }
     var isEmpty: Bool { clips.isEmpty }
 
-    var segments: [Segment] {
-        var start = CMTime.zero
-        return clips.map { clip in
-            defer { start = start + clip.usedDuration }
-            return Segment(clip: clip, start: start)
-        }
-    }
+    var segments: [Segment] { TimelineLayout.segments(clips) }
 
-    var totalDuration: CMTime {
-        clips.reduce(.zero) { $0 + $1.usedDuration }
-    }
+    var totalDuration: CMTime { segments.last?.end ?? .zero }
 
     var sequenceKey: SequenceKey {
         SequenceKey(clipIDs: clips.map(\.id), ranges: clips.map(\.sourceRange),
                     format: clips.isEmpty ? nil : outputFormat,
-                    musicID: music?.id, musicLoops: music?.loops ?? false)
+                    musicID: music?.id, musicLoops: music?.loops ?? false,
+                    speeds: clips.map(\.speed), transitions: clips.map(\.transition))
     }
+
+    var videoKey: VideoKey {
+        VideoKey(clips: clips.map(\.video), titles: titles)
+    }
+
+    var hasVideoChanges: Bool { snapshot.hasVideoChanges }
 
     var audioKey: AudioKey {
         AudioKey(clips: clips.map(\.audio), ranges: clips.map(\.sourceRange), music: music?.audio,
@@ -96,19 +106,17 @@ final class EditorProject {
     }
 
     /// Whether any audio differs from the sources, which rules out a lossless export.
-    var hasAudioChanges: Bool {
-        music != nil || normalization.isEnabled || clips.contains { !$0.audio.isNeutral }
-    }
+    var hasAudioChanges: Bool { snapshot.hasAudioChanges }
 
     /// Everything export needs, captured at one moment.
     var snapshot: ProjectSnapshot {
-        ProjectSnapshot(clips: clips, music: music, normalization: normalization)
+        ProjectSnapshot(clips: clips, music: music, normalization: normalization, titles: titles)
     }
 
-    /// The segment playing at `time` on the joined timeline.
+    /// The segment playing at `time` on the joined timeline (the incoming one during a transition).
     func segment(at time: CMTime) -> Segment? {
         let all = segments
-        return all.first { $0.timeRange.containsTime(time) } ?? (time >= totalDuration ? all.last : nil)
+        return all.last { $0.timeRange.containsTime(time) } ?? (time >= totalDuration ? all.last : nil)
     }
 
     // MARK: Loading
@@ -169,6 +177,8 @@ final class EditorProject {
                 clips = loaded
                 music = nil
                 normalization = Normalization()
+                titles = []
+                selectedTitleID = nil
                 outputSize = nil
                 outputFrameRate = nil
             case .append: clips.append(contentsOf: loaded)
@@ -222,7 +232,8 @@ final class EditorProject {
         clips[index].sourceRange = range
         selectedClipID = id
         if let edge, let segment = segments.first(where: { $0.id == id }) {
-            pendingPlayhead = edge == .start ? segment.start : segment.end - segment.clip.frameDuration
+            let frame = Timecode.time(seconds: segment.clip.frameDuration.seconds / segment.clip.speed)
+            pendingPlayhead = edge == .start ? segment.start : segment.end - frame
         }
     }
 
@@ -247,18 +258,68 @@ final class EditorProject {
         trim(id, to: clip.fullRange)
     }
 
-    // MARK: Audio
+    // MARK: Clip settings
 
-    /// Changes a clip's audio settings. Pass `undoName` for a discrete change; for continuous
-    /// changes (slider drags) call `registerUndo(_:)` once at the start and pass `nil`.
-    func updateAudio(of id: Clip.ID, undoName: String?, _ change: (inout AudioSettings) -> Void) {
+    /// Changes a clip's speed, transition, video or audio settings. Pass `undoName` for a discrete
+    /// change; for continuous changes (slider drags) call `registerUndo(_:)` once at the start and
+    /// pass `nil`. Trimming and ordering have their own methods.
+    func updateClip(_ id: Clip.ID, undoName: String?, _ change: (inout ClipSettings) -> Void) {
         guard let index = clips.firstIndex(where: { $0.id == id }) else { return }
-        var settings = clips[index].audio
+        var settings = ClipSettings(clips[index])
         change(&settings)
-        guard settings != clips[index].audio else { return }
+        settings.speed = min(max(settings.speed, Speed.range.lowerBound), Speed.range.upperBound)
+        guard settings != ClipSettings(clips[index]) else { return }
         if let undoName { recordUndo(undoName) }
-        clips[index].audio = settings
+        settings.apply(to: &clips[index])
     }
+
+    func updateAudio(of id: Clip.ID, undoName: String?, _ change: (inout AudioSettings) -> Void) {
+        updateClip(id, undoName: undoName) { change(&$0.audio) }
+    }
+
+    func updateVideo(of id: Clip.ID, undoName: String?, _ change: (inout VideoSettings) -> Void) {
+        updateClip(id, undoName: undoName) { change(&$0.video) }
+    }
+
+    // MARK: Titles
+
+    var selectedTitle: TitleOverlay? { titles.first { $0.id == selectedTitleID } }
+
+    /// Adds a 3-second title at `time` (timeline seconds), shortened to fit the video, and selects it.
+    @discardableResult
+    func addTitle(at time: Double, text: String = "Title") -> TitleOverlay.ID? {
+        let total = totalDuration.seconds
+        guard total > TitleOverlay.minDuration else { return nil }
+        let start = min(max(time, 0), total - TitleOverlay.minDuration)
+        recordUndo("Add Title")
+        let title = TitleOverlay(text: text, start: start, duration: min(3, total - start))
+        titles.append(title)
+        selectedTitleID = title.id
+        return title.id
+    }
+
+    /// Changes a title; undo works as for `updateClip(_:undoName:_:)`. Timing is kept inside the video.
+    func updateTitle(_ id: TitleOverlay.ID, undoName: String?, _ change: (inout TitleOverlay) -> Void) {
+        guard let index = titles.firstIndex(where: { $0.id == id }) else { return }
+        var title = titles[index]
+        change(&title)
+        let total = max(totalDuration.seconds, TitleOverlay.minDuration)
+        title.duration = min(max(title.duration, TitleOverlay.minDuration), total)
+        title.start = min(max(title.start, 0), total - title.duration)
+        title.size = min(max(title.size, TitleOverlay.sizeRange.lowerBound), TitleOverlay.sizeRange.upperBound)
+        guard title != titles[index] else { return }
+        if let undoName { recordUndo(undoName) }
+        titles[index] = title
+    }
+
+    func removeTitle(_ id: TitleOverlay.ID) {
+        guard let index = titles.firstIndex(where: { $0.id == id }) else { return }
+        recordUndo("Remove Title")
+        titles.remove(at: index)
+        if selectedTitleID == id { selectedTitleID = nil }
+    }
+
+    // MARK: Audio
 
     func setMusic(url: URL) async {
         isLoading = true
@@ -315,6 +376,7 @@ final class EditorProject {
         let selectedClipID: Clip.ID?
         let music: MusicTrack?
         let normalization: Normalization
+        let titles: [TitleOverlay]
     }
 
     private var undoStack: [(name: String, snapshot: Snapshot)] = []
@@ -339,7 +401,7 @@ final class EditorProject {
     }
 
     private var currentSnapshot: Snapshot {
-        Snapshot(clips: clips, selectedClipID: selectedClipID, music: music, normalization: normalization)
+        Snapshot(clips: clips, selectedClipID: selectedClipID, music: music, normalization: normalization, titles: titles)
     }
 
     /// Records the current state for undo, e.g. when a slider drag begins.
@@ -358,6 +420,8 @@ final class EditorProject {
         selectedClipID = snapshot.selectedClipID
         music = snapshot.music
         normalization = snapshot.normalization
+        titles = snapshot.titles
+        if let id = selectedTitleID, !titles.contains(where: { $0.id == id }) { selectedTitleID = nil }
     }
 }
 
@@ -366,8 +430,39 @@ struct ProjectSnapshot {
     var clips: [Clip]
     var music: MusicTrack?
     var normalization = Normalization()
+    var titles: [TitleOverlay] = []
 
     var hasAudioChanges: Bool {
-        music != nil || normalization.isEnabled || clips.contains { !$0.audio.isNeutral }
+        music != nil || normalization.isEnabled || clips.contains { !$0.audio.isNeutral || $0.speed != 1 }
+            || clips.indices.contains { TimelineLayout.transitionDuration(after: $0, in: clips) > 0 }
+    }
+
+    /// Whether the picture differs from the sources (processing, speed, transitions or titles),
+    /// which rules out a lossless export.
+    var hasVideoChanges: Bool {
+        !titles.isEmpty || clips.contains { !$0.video.isNeutral || $0.speed != 1 }
+            || clips.indices.contains { TimelineLayout.transitionDuration(after: $0, in: clips) > 0 }
+    }
+}
+
+/// The settings of a clip that `EditorProject.updateClip` may change.
+struct ClipSettings: Equatable {
+    var audio: AudioSettings
+    var video: VideoSettings
+    var speed: Double
+    var transition: Transition?
+
+    init(_ clip: Clip) {
+        audio = clip.audio
+        video = clip.video
+        speed = clip.speed
+        transition = clip.transition
+    }
+
+    func apply(to clip: inout Clip) {
+        clip.audio = audio
+        clip.video = video
+        clip.speed = speed
+        clip.transition = transition
     }
 }

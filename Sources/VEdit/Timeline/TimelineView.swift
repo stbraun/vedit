@@ -13,6 +13,16 @@ struct TimelineView: View {
     @State private var scrollPosition = ScrollPosition(edge: .leading)
     @State private var drag: ClipDrag?
     @State private var trim: TrimDrag?
+    @State private var titleDrag: TitleDrag?
+
+    /// A title block being moved or resized; undo is recorded once when the drag starts.
+    private struct TitleDrag {
+        enum Mode { case move, start, end }
+        let titleID: TitleOverlay.ID
+        let mode: Mode
+        let original: TitleOverlay
+        var recordedUndo = false
+    }
 
     private struct ClipDrag {
         let clipID: Clip.ID
@@ -33,8 +43,13 @@ struct TimelineView: View {
     private let stripHeight: CGFloat = 64
     private let waveformHeight: CGFloat = 30
     private let musicHeight: CGFloat = 32
+    private let titleRowHeight: CGFloat = 22
     private var trackHeight: CGFloat { stripHeight + waveformHeight }
-    private var contentHeight: CGFloat { rulerHeight + trackHeight + (project.music == nil ? 0 : musicHeight + 4) }
+    private var showsTitleRow: Bool { !project.titles.isEmpty }
+    private var contentHeight: CGFloat {
+        rulerHeight + (showsTitleRow ? titleRowHeight + 4 : 0) + trackHeight
+            + (project.music == nil ? 0 : musicHeight + 4)
+    }
     private let horizontalInset: CGFloat = 12
     private let dragThreshold: CGFloat = 4
 
@@ -123,6 +138,11 @@ struct TimelineView: View {
                         .frame(width: contentWidth, height: rulerHeight)
                         .contentShape(Rectangle())
                         .gesture(scrubGesture(pixelsPerSecond: pixelsPerSecond))
+                    if showsTitleRow {
+                        titleRow(pixelsPerSecond: pixelsPerSecond)
+                            .frame(width: contentWidth, height: titleRowHeight, alignment: .topLeading)
+                            .padding(.bottom, 4)
+                    }
                     clipTrack(pixelsPerSecond: pixelsPerSecond)
                         .frame(width: contentWidth, height: trackHeight, alignment: .topLeading)
                     if let music = project.music {
@@ -176,6 +196,12 @@ struct TimelineView: View {
                 .shadow(radius: isDragged ? 6 : 0)
                 .contextMenu { clipMenu(segment.clip) }
             }
+            ForEach(segments.filter { $0.overlapOut > .zero }) { segment in
+                transitionMarker(after: segment, pixelsPerSecond: pixelsPerSecond)
+                    .offset(x: (segment.end - segment.overlapOut).seconds * pixelsPerSecond)
+                    .opacity(drag?.isMoving == true || trim != nil ? 0 : 1)
+                    .zIndex(2)
+            }
         }
         .animation(.easeOut(duration: 0.15), value: drag?.targetIndex)
         .contentShape(Rectangle())
@@ -206,6 +232,31 @@ struct TimelineView: View {
         Button("Reset Trim") { project.resetTrim(clip.id) }
             .disabled(!clip.isTrimmed)
         Divider()
+        Menu("Transition to Next Clip") {
+            Button("None") { project.updateClip(clip.id, undoName: "Remove Transition") { $0.transition = nil } }
+            ForEach(Transition.Kind.allCases) { kind in
+                Button(kind.title) {
+                    project.updateClip(clip.id, undoName: "Set Transition") { settings in
+                        var transition = settings.transition ?? Transition()
+                        transition.kind = kind
+                        settings.transition = transition
+                    }
+                }
+            }
+        }
+        .disabled(project.clips.last?.id == clip.id)
+        Menu("Speed") {
+            ForEach(Speed.presets, id: \.self) { speed in
+                Button(Speed.label(speed)) {
+                    project.updateClip(clip.id, undoName: "Change Speed") { $0.speed = speed }
+                }
+            }
+        }
+        Button("Video Settings…") {
+            project.selectedClipID = clip.id
+            project.inspectorTab = .video
+        }
+        Divider()
         Button("Move Left") { project.move(clip.id, by: -1) }
             .disabled(!project.canMove(clip.id, by: -1))
         Button("Move Right") { project.move(clip.id, by: 1) }
@@ -227,6 +278,128 @@ struct TimelineView: View {
         .foregroundStyle(.red)
         .frame(width: 12, height: contentHeight)
         .allowsHitTesting(false)
+    }
+
+    // MARK: Transitions
+
+    /// A badge over the overlap of two clips; click to edit the transition in the inspector.
+    private func transitionMarker(after segment: EditorProject.Segment, pixelsPerSecond: Double) -> some View {
+        let width = max(segment.overlapOut.seconds * pixelsPerSecond, 8)
+        let kind = segment.clip.transition?.kind ?? .crossDissolve
+        return ZStack {
+            LinearGradient(colors: [.clear, .white.opacity(0.35), .clear], startPoint: .leading, endPoint: .trailing)
+            Image(systemName: kind == .dipToBlack ? "circle.lefthalf.filled" : "square.on.square")
+                .font(.system(size: 10, weight: .bold))
+                .foregroundStyle(.white)
+                .padding(3)
+                .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 3))
+        }
+        .frame(width: width, height: stripHeight)
+        .overlay { RoundedRectangle(cornerRadius: 3).strokeBorder(.yellow.opacity(0.8), lineWidth: 1) }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            project.selectedClipID = segment.id
+            project.selectedTitleID = nil
+            project.inspectorTab = .video
+        }
+        .help("\(kind.title), \(String(format: "%.2f", segment.overlapOut.seconds)) s — click to edit")
+    }
+
+    // MARK: Titles
+
+    /// Text titles above the clips: click to select, drag to move, drag an edge to change the length.
+    private func titleRow(pixelsPerSecond: Double) -> some View {
+        ZStack(alignment: .topLeading) {
+            ForEach(project.titles) { title in
+                titleBlock(title, pixelsPerSecond: pixelsPerSecond)
+                    .offset(x: title.start * pixelsPerSecond)
+            }
+        }
+    }
+
+    private func titleBlock(_ title: TitleOverlay, pixelsPerSecond: Double) -> some View {
+        let isSelected = title.id == project.selectedTitleID
+        let width = max(title.duration * pixelsPerSecond, 6)
+        return ZStack(alignment: .leading) {
+            RoundedRectangle(cornerRadius: 4)
+                .fill(Color.teal.opacity(isSelected ? 0.75 : 0.45))
+            Label(title.text.isEmpty ? "Title" : title.text, systemImage: "textformat")
+                .font(.caption2.weight(.semibold))
+                .lineLimit(1)
+                .foregroundStyle(.white)
+                .padding(.horizontal, 8)
+        }
+        .frame(width: width, height: titleRowHeight)
+        .overlay {
+            RoundedRectangle(cornerRadius: 4)
+                .strokeBorder(isSelected ? Color.white : Color.teal, lineWidth: isSelected ? 2 : 1)
+        }
+        .contentShape(Rectangle())
+        .gesture(titleGesture(title, mode: .move, pixelsPerSecond: pixelsPerSecond))
+        .overlay(alignment: .leading) { titleHandle(title, mode: .start, pixelsPerSecond: pixelsPerSecond) }
+        .overlay(alignment: .trailing) { titleHandle(title, mode: .end, pixelsPerSecond: pixelsPerSecond) }
+        .contextMenu {
+            Button("Edit Title") { selectTitle(title) }
+            Button("Remove Title", role: .destructive) { project.removeTitle(title.id) }
+        }
+        .help(title.text)
+    }
+
+    private func titleHandle(_ title: TitleOverlay, mode: TitleDrag.Mode, pixelsPerSecond: Double) -> some View {
+        Color.clear
+            .frame(width: 6)
+            .contentShape(Rectangle())
+            .onHover { inside in
+                if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+            }
+            .gesture(titleGesture(title, mode: mode, pixelsPerSecond: pixelsPerSecond))
+    }
+
+    private func selectTitle(_ title: TitleOverlay) {
+        project.selectedTitleID = title.id
+        project.inspectorTab = .text
+    }
+
+    private func titleGesture(_ title: TitleOverlay, mode: TitleDrag.Mode, pixelsPerSecond: Double) -> some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .global)
+            .onChanged { value in
+                if titleDrag == nil {
+                    selectTitle(title)
+                    titleDrag = TitleDrag(titleID: title.id, mode: mode, original: title)
+                }
+                guard var current = titleDrag, abs(value.translation.width) >= 1 else { return }
+                if player.isPlaying { player.pause() }
+                let original = current.original
+                let delta = value.translation.width / pixelsPerSecond
+                // Undo is recorded once, by the first change of this drag.
+                let undoName: String? = current.recordedUndo
+                    ? nil : (current.mode == .move ? "Move Title" : "Change Title Length")
+                let mode = current.mode
+                let before = project.titles
+                project.updateTitle(original.id, undoName: undoName) { title in
+                    switch mode {
+                    case .move:
+                        title.start = original.start + delta
+                    case .start:
+                        let end = original.start + original.duration
+                        title.start = min(max(original.start + delta, 0), end - TitleOverlay.minDuration)
+                        title.duration = end - title.start
+                    case .end:
+                        title.duration = original.duration + delta
+                    }
+                }
+                // A change clamped away records nothing, so the next one must still record the undo.
+                if project.titles != before {
+                    current.recordedUndo = true
+                    titleDrag = current
+                }
+            }
+            .onEnded { value in
+                defer { titleDrag = nil }
+                guard let current = titleDrag, current.mode == .move, abs(value.translation.width) < 1,
+                      let title = project.titles.first(where: { $0.id == current.titleID }) else { return }
+                player.seek(toSeconds: title.start)
+            }
     }
 
     // MARK: Audio
@@ -285,8 +458,9 @@ struct TimelineView: View {
     /// While the start is dragged, the clip's left edge follows the pointer (its end stays put);
     /// the timeline closes up when the drag ends.
     private func trimOffset(_ trim: TrimDrag?, pixelsPerSecond: Double) -> CGFloat {
-        guard let trim, trim.edge == .start else { return 0 }
-        return (trim.proposed.start - trim.original.start).seconds * pixelsPerSecond
+        guard let trim, trim.edge == .start,
+              let speed = project.clips.first(where: { $0.id == trim.clipID })?.speed else { return 0 }
+        return (trim.proposed.start - trim.original.start).seconds / speed * pixelsPerSecond
     }
 
     private func updateTrim(_ segment: EditorProject.Segment, edge: EditorProject.TrimEdge,
@@ -297,7 +471,8 @@ struct TimelineView: View {
             trim = TrimDrag(clipID: clip.id, edge: edge, original: clip.sourceRange, proposed: clip.sourceRange)
         }
         guard var current = trim else { return }
-        let delta = Timecode.time(seconds: translation / pixelsPerSecond)
+        // The pointer moves in timeline time; trims are in source time.
+        let delta = Timecode.time(seconds: translation / pixelsPerSecond * clip.speed)
         switch edge {
         case .start:
             current.proposed = clip.range(current.original, withStart: current.original.start + delta)
@@ -360,6 +535,7 @@ struct TimelineView: View {
                     project.move(current.clipID, to: current.targetIndex)
                 } else {
                     project.selectedClipID = current.clipID
+                    project.selectedTitleID = nil
                     player.seek(toSeconds: value.location.x / pixelsPerSecond)
                 }
             }

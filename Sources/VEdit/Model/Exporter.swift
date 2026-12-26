@@ -29,12 +29,15 @@ enum ExportError: LocalizedError {
     case cannotCreateSession
     case passthroughNotPossible
     case audioNeedsReencoding
+    case videoNeedsReencoding
 
     var errorDescription: String? {
         switch self {
         case .cannotCreateSession: "The export could not be started with the chosen format."
         case .passthroughNotPossible:
             "The clips differ from each other or from the chosen output format, so they must be re-encoded."
+        case .videoNeedsReencoding:
+            "The picture has been changed (processing, speed, transitions or titles), so the video must be re-encoded."
         case .audioNeedsReencoding:
             "The audio has been changed (levels, fades, normalization or music), so the video must be re-encoded."
         }
@@ -104,9 +107,10 @@ final class Exporter {
         format: OutputFormat? = nil, preset: ExportPreset, to url: URL,
         progress: @escaping @MainActor (Double) -> Void = { _ in }
     ) async throws {
-        let sequence = try await SequenceBuilder.build(project.clips, music: project.music, format: format)
+        let sequence = try await SequenceBuilder.build(project, format: format)
         if preset == .passthrough {
             guard sequence.isPassthroughCompatible else { throw ExportError.passthroughNotPossible }
+            guard !project.hasVideoChanges else { throw ExportError.videoNeedsReencoding }
             guard !project.hasAudioChanges else { throw ExportError.audioNeedsReencoding }
         }
         if project.normalization.isEnabled {
@@ -119,6 +123,7 @@ final class Exporter {
         if preset != .passthrough {
             session.videoComposition = sequence.videoComposition
             session.audioMix = AudioMixBuilder.build(for: sequence, project: project, analyses: analyses)
+            session.audioTimePitchAlgorithm = .spectral
         }
         if FileManager.default.fileExists(atPath: url.path) {
             try FileManager.default.removeItem(at: url)

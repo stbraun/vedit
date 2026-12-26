@@ -80,9 +80,19 @@ struct ClipCommands: Commands {
                 .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
                 .disabled(!project.canMove(selected, by: 1))
             Divider()
-            Button("Remove from Timeline") { if let selected { project.remove(selected) } }
-                .keyboardShortcut(.delete, modifiers: [])
-                .disabled(selected == nil)
+            Button("Add Title at Playhead") { project.addTitle(at: player.currentTime.seconds) }
+                .keyboardShortcut("t")
+                .disabled(project.isEmpty)
+            Divider()
+            Button(project.selectedTitleID != nil ? "Remove Title" : "Remove from Timeline") {
+                if let title = project.selectedTitleID {
+                    project.removeTitle(title)
+                } else if let selected {
+                    project.remove(selected)
+                }
+            }
+            .keyboardShortcut(.delete, modifiers: [])
+            .disabled(selected == nil && project.selectedTitleID == nil)
         }
     }
 }
@@ -120,7 +130,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let project = EditorProject()
     let player = PlayerController()
 
+    private var keyMonitor: Any?
+
     func applicationWillFinishLaunching(_ notification: Notification) {
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            Self.routeToTextField(event) ? nil : event
+        }
         // Don't let AppKit treat command-line arguments as "open document" requests: SwiftUI then
         // skips creating the main window. Arguments are handled below instead.
         UserDefaults.standard.set(false, forKey: "NSTreatUnknownArgumentsAsOpen")
@@ -137,6 +152,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !urls.isEmpty {
             Task { await project.open(urls: urls) }
         }
+    }
+
+    /// The Playback and Clip menus use Space, arrows, Home/End and Delete without modifiers.
+    /// Menu shortcuts win over the focused view, so while a text field is being edited those keys
+    /// are handed to it directly instead. Returns true when the event was delivered that way.
+    static func routeToTextField(_ event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection([.command, .control, .option])
+        guard modifiers.isEmpty, let window = event.window,
+              window.firstResponder is NSTextView,
+              let key = event.charactersIgnoringModifiers?.unicodeScalars.first
+        else { return false }
+        let menuKeys: Set<Int> = [
+            0x20, // space
+            NSLeftArrowFunctionKey, NSRightArrowFunctionKey, NSHomeFunctionKey, NSEndFunctionKey,
+            0x7F, NSDeleteFunctionKey, // delete, forward delete
+        ]
+        guard menuKeys.contains(Int(key.value)) else { return false }
+        window.sendEvent(event)
+        return true
     }
 
     /// File paths from the command line, skipping `-Flag value` pairs that macOS or Xcode may add.

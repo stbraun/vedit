@@ -16,7 +16,21 @@ struct ExportSheet: View {
     private var videoCanPassthrough: Bool {
         SequenceBuilder.isPassthroughCompatible(project.clips, format: format)
     }
-    private var canPassthrough: Bool { videoCanPassthrough && !project.hasAudioChanges }
+    private var canPassthrough: Bool {
+        videoCanPassthrough && !project.hasVideoChanges && !project.hasAudioChanges
+    }
+
+    private var pictureSummary: String {
+        var parts: [String] = []
+        let clips = project.clips
+        if clips.contains(where: { !$0.video.isNeutral }) { parts.append("clip picture adjusted") }
+        let transitions = clips.indices.filter { TimelineLayout.transitionDuration(after: $0, in: clips) > 0 }.count
+        if transitions > 0 { parts.append("\(transitions) transition\(transitions == 1 ? "" : "s")") }
+        if clips.contains(where: { $0.speed != 1 }) { parts.append("speed changed") }
+        let titles = project.titles.count
+        if titles > 0 { parts.append("\(titles) title\(titles == 1 ? "" : "s")") }
+        return parts.isEmpty ? "unchanged" : parts.joined(separator: ", ")
+    }
 
     private var audioSummary: String {
         var parts: [String] = []
@@ -46,6 +60,10 @@ struct ExportSheet: View {
                     Text("Duration:").foregroundStyle(.secondary)
                     Text(Timecode.string(for: project.totalDuration, fps: format.frameRate))
                         .monospacedDigit()
+                }
+                GridRow {
+                    Text("Picture:").foregroundStyle(.secondary)
+                    Text(pictureSummary).lineLimit(2)
                 }
                 GridRow {
                     Text("Audio:").foregroundStyle(.secondary)
@@ -129,6 +147,8 @@ struct ExportSheet: View {
             "The clips differ in codec, size, orientation or frame rate, so they are re-encoded."
         } else if !videoCanPassthrough {
             "The output format differs from the clips, so they are re-encoded."
+        } else if project.hasVideoChanges {
+            "The picture has been changed (picture settings, transitions, speed or titles), so the video is re-encoded."
         } else {
             "The audio has been changed (levels, fades, normalization or music), so the video is re-encoded too."
         }

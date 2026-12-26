@@ -64,6 +64,14 @@ final class PlayerController {
         player.currentItem?.audioMix = audioMix
     }
 
+    /// Applies new picture settings to the current item; when paused, the shown frame is redrawn.
+    func setVideoComposition(_ videoComposition: AVVideoComposition) {
+        player.currentItem?.videoComposition = videoComposition
+        if !isPlaying, hasItem {
+            player.seek(to: currentTime, toleranceBefore: .zero, toleranceAfter: .zero)
+        }
+    }
+
     func unload() {
         player.pause()
         player.replaceCurrentItem(with: nil)

@@ -67,9 +67,15 @@ enum AudioAnalysisError: LocalizedError {
 enum AudioAnalyzer {
     /// Decoding blocks its thread, so it runs here instead of on Swift's cooperative pool:
     /// blocking enough pool threads at once starves the AVFoundation work the decoding waits for.
-    private static let queue = DispatchQueue(label: "vedit.audio-analysis", qos: .utility, attributes: .concurrent)
-    /// At most this many files are decoded at the same time.
-    private static let slots = DispatchSemaphore(value: 2)
+    /// At most two files are decoded at the same time. Waiting jobs stay queued without a thread
+    /// (threads parked on a semaphore used up GCD's worker limit and starved AVFoundation the same way).
+    private static let queue: OperationQueue = {
+        let queue = OperationQueue()
+        queue.name = "vedit.audio-analysis"
+        queue.qualityOfService = .utility
+        queue.maxConcurrentOperationCount = 2
+        return queue
+    }()
 
     static func analyze(url: URL) async throws -> AudioAnalysis {
         let asset = AVURLAsset(url: url)
@@ -98,9 +104,7 @@ enum AudioAnalyzer {
         let job = DecodeJob(reader: reader, output: output, sampleRate: sampleRate, channels: channels)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                queue.async {
-                    slots.wait()
-                    defer { slots.signal() }
+                queue.addOperation {
                     continuation.resume(with: Result { try job.run() })
                 }
             }

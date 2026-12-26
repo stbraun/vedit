@@ -3,6 +3,7 @@
 #   sample.mov        10 s, 1280x720, 30 fps, H.264 + AAC 440 Hz
 #   sample-b.mov       4 s, 1280x720, 30 fps, H.264 + AAC 660 Hz  (same format as sample.mov → lossless join)
 #   sample-small.mov   5 s,  640x480, 25 fps, H.264 + AAC 880 Hz, 12 dB quieter  (different format → re-encoded join)
+#   sample-portrait.mov 3 s of sample-b.mov tagged with a 90° display rotation (shows as 720x1280)
 #   music.m4a          6 s, stereo 44.1 kHz AAC, two-tone chord with tremolo   (background music)
 set -eu
 cd "$(dirname "$0")/.."
@@ -21,6 +22,10 @@ make() { # out video-source size rate seconds tone [audio-gain]
 make sample.mov       testsrc2  1280x720 30 10 440
 make sample-b.mov     smptehdbars 1280x720 30 4 660
 make sample-small.mov testsrc   640x480  25 5  880 -12dB
+
+ffmpeg -hide_banner -loglevel error -y -display_rotation 90 -i Samples/sample-b.mov \
+  -c copy -t 3 Samples/sample-portrait.mov
+echo "Wrote $(pwd)/Samples/sample-portrait.mov"
 
 ffmpeg -hide_banner -loglevel error -y \
   -f lavfi -i "sine=frequency=220:sample_rate=44100" \

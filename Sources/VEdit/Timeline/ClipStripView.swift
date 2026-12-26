@@ -30,10 +30,12 @@ struct ClipStripView: View {
     @State private var isHovering = false
 
     private let handleWidth: CGFloat = 10
+    /// Pixels per second of *source* time (the clip's speed stretches or squeezes it).
+    private var sourceScale: Double { pixelsPerSecond / clip.speed }
 
     var body: some View {
-        let width = max(range.duration.seconds * pixelsPerSecond, 2)
-        let fullWidth = max(clip.duration.seconds * pixelsPerSecond, 1)
+        let width = max(range.duration.seconds * sourceScale, 2)
+        let fullWidth = max(clip.duration.seconds * sourceScale, 1)
         let tileWidth = max(height * clip.aspectRatio, 16)
         let count = min(max(Int((fullWidth / tileWidth).rounded(.up)), 1), 300)
         let stride = fullWidth / Double(count)
@@ -85,7 +87,7 @@ struct ClipStripView: View {
             }
         }
         .frame(width: fullWidth, height: height, alignment: .leading)
-        .offset(x: -range.start.seconds * pixelsPerSecond)
+        .offset(x: -range.start.seconds * sourceScale)
     }
 
     @ViewBuilder
@@ -98,13 +100,14 @@ struct ClipStripView: View {
             case .analyzing:
                 if width > 60 { Text("analyzing…").font(.caption2).foregroundStyle(.secondary) }
             case .ready(let analysis, let gainDB):
-                let duration = range.duration.seconds
+                let speed = clip.speed
+                let duration = range.duration.seconds / speed
                 let start = range.start.seconds
                 let gain = Double(AudioLevels.linear(gainDB))
                 let settings = clip.audio
                 WaveformView(
                     analysis: analysis, pixelsPerSecond: pixelsPerSecond,
-                    sourceTime: { start + $0 },
+                    sourceTime: { start + $0 * speed },
                     level: { gain * AudioLevels.fadeEnvelope(at: $0, duration: duration, settings: settings) })
                 if gainDB == nil, width > 60 {
                     Image(systemName: "speaker.slash.fill").font(.caption).foregroundStyle(.secondary)
@@ -119,6 +122,12 @@ struct ClipStripView: View {
             HStack(spacing: 3) {
                 if clip.isTrimmed || isTrimming {
                     Image(systemName: "scissors")
+                }
+                if !clip.video.isNeutral {
+                    Image(systemName: "camera.filters")
+                }
+                if clip.speed != 1 {
+                    Text(Speed.label(clip.speed)).foregroundStyle(.yellow)
                 }
                 Text(clip.name)
                     .lineLimit(1)

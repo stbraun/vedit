@@ -23,7 +23,7 @@ struct AudioInspector: View {
                 if clip.hasAudio {
                     AudioControls(
                         settings: clip.audio,
-                        maxFade: min(AudioSettings.maxFade, clip.usedDuration.seconds / 2),
+                        maxFade: min(AudioSettings.maxFade, clip.timelineDuration.seconds / 2),
                         onBeginEdit: { project.registerUndo($0) },
                         onChange: { name, change in project.updateAudio(of: clip.id, undoName: name, change) })
                     LabeledContent("Loudness") {

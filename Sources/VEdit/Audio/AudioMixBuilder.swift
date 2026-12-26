@@ -1,40 +1,58 @@
 import AVFoundation
 
-/// Turns per-source levels (gain, mute, fades, normalization) into an AVAudioMix for a joined
-/// sequence. Used for both preview and export, so they sound the same.
+/// Turns per-source levels (gain, mute, fades, normalization, transition crossfades) into an
+/// AVAudioMix for a joined sequence. Used for both preview and export, so they sound the same.
 @MainActor
 enum AudioMixBuilder {
     static func build(for sequence: JoinedSequence, project: ProjectSnapshot, analyses: AudioAnalysisStore) -> AVAudioMix? {
-        var parameters: [AVAudioMixInputParameters] = []
+        var inputs: [CMPersistentTrackID: AVMutableAudioMixInputParameters] = [:]
+        func input(for trackID: CMPersistentTrackID) -> AVMutableAudioMixInputParameters {
+            if let existing = inputs[trackID] { return existing }
+            let created = AVMutableAudioMixInputParameters()
+            created.trackID = trackID
+            inputs[trackID] = created
+            return created
+        }
 
-        if let trackID = sequence.clipAudioTrackID {
-            let input = AVMutableAudioMixInputParameters()
-            input.trackID = trackID
-            var start = CMTime.zero
-            for clip in project.clips {
-                let range = CMTimeRange(start: start, duration: clip.usedDuration)
-                start = range.end
-                guard clip.hasAudio else { continue }
-                let normalization = AudioLevels.normalizationGainDB(
-                    analyses.analysis(for: clip.url), range: clip.sourceRange, normalization: project.normalization)
-                apply(clip.audio, normalizationDB: normalization, over: range, to: input)
+        for placement in sequence.placements {
+            guard let trackID = placement.audioTrackID,
+                  let clip = project.clips.first(where: { $0.id == placement.clipID }) else { continue }
+            let segment = placement.segment
+            let normalization = AudioLevels.normalizationGainDB(
+                analyses.analysis(for: clip.url), range: clip.sourceRange, normalization: project.normalization)
+            let level = Double(AudioLevels.linear(AudioLevels.totalGainDB(clip.audio, normalizationDB: normalization)))
+            let duration = segment.duration.seconds
+            let overlapIn = segment.overlapIn.seconds, overlapOut = segment.overlapOut.seconds
+            let kindIn = segment.transitionIn?.kind, kindOut = clip.transition?.kind
+            let settings = clip.audio
+            let envelope = { (t: Double) -> Double in
+                level * AudioLevels.fadeEnvelope(at: t, duration: duration, settings: settings)
+                    * transitionIn(at: t, overlap: overlapIn, kind: kindIn)
+                    * transitionOut(at: duration - t, overlap: overlapOut, kind: kindOut)
             }
-            parameters.append(input)
+            let (fadeIn, fadeOut) = AudioLevels.fades(settings, duration: duration)
+            let breakpoints: [Double] = [
+                0, overlapIn / 2, overlapIn, fadeIn,
+                duration - fadeOut, duration - overlapOut, duration - overlapOut / 2, duration,
+            ]
+            emit(envelope, over: segment.timeRange, breakpoints: breakpoints, to: input(for: trackID))
         }
 
         if let trackID = sequence.musicTrackID, let coverage = sequence.musicCoverage, let music = project.music {
-            let input = AVMutableAudioMixInputParameters()
-            input.trackID = trackID
             let normalization = AudioLevels.normalizationGainDB(
                 analyses.analysis(for: music.url), range: CMTimeRange(start: .zero, duration: music.duration),
                 normalization: project.normalization)
-            apply(music.audio, normalizationDB: normalization, over: coverage, to: input)
-            parameters.append(input)
+            let level = Double(AudioLevels.linear(AudioLevels.totalGainDB(music.audio, normalizationDB: normalization)))
+            let duration = coverage.duration.seconds
+            let settings = music.audio
+            let (fadeIn, fadeOut) = AudioLevels.fades(settings, duration: duration)
+            emit({ level * AudioLevels.fadeEnvelope(at: $0, duration: duration, settings: settings) },
+                 over: coverage, breakpoints: [0, fadeIn, duration - fadeOut, duration], to: input(for: trackID))
         }
 
-        guard !parameters.isEmpty else { return nil }
+        guard !inputs.isEmpty else { return nil }
         let mix = AVMutableAudioMix()
-        mix.inputParameters = parameters
+        mix.inputParameters = inputs.keys.sorted().compactMap { inputs[$0] }
         return mix
     }
 
@@ -43,31 +61,44 @@ enum AudioMixBuilder {
         project.clips.filter(\.hasAudio).map(\.url) + (project.music.map { [$0.url] } ?? [])
     }
 
-    /// Volume for one source placed at `range` on the timeline: constant level with optional
-    /// linear fade-in at the start and fade-out at the end.
-    ///
-    /// Every stretch is an explicit ramp (a flat one for the constant part): AVFoundation
-    /// interpolates linearly between consecutive `setVolume(_:at:)` points rather than holding
-    /// each value, so a plain `setVolume` would drift towards the next clip's level.
-    private static func apply(_ settings: AudioSettings, normalizationDB: Double, over range: CMTimeRange,
-                              to input: AVMutableAudioMixInputParameters) {
-        let level = AudioLevels.linear(AudioLevels.totalGainDB(settings, normalizationDB: normalizationDB))
-        let (fadeIn, fadeOut) = level > 0
-            ? AudioLevels.fades(settings, duration: range.duration.seconds) : (0, 0)
-        let constantStart = range.start + Timecode.time(seconds: fadeIn)
-        let constantEnd = range.end - Timecode.time(seconds: fadeOut)
+    /// Incoming clip during a transition: rises over the overlap (dissolve) or over its second
+    /// half (dip to black, where the outgoing clip has gone silent first).
+    private static func transitionIn(at t: Double, overlap: Double, kind: Transition.Kind?) -> Double {
+        guard overlap > 0, t < overlap else { return 1 }
+        switch kind ?? .crossDissolve {
+        case .crossDissolve: return max(t, 0) / overlap
+        case .dipToBlack: return max(0, (t - overlap / 2) / (overlap / 2))
+        }
+    }
 
-        if fadeIn > 0 {
-            input.setVolumeRamp(fromStartVolume: 0, toEndVolume: level,
-                                timeRange: CMTimeRange(start: range.start, end: constantStart))
-        }
-        if constantEnd > constantStart {
-            input.setVolumeRamp(fromStartVolume: level, toEndVolume: level,
-                                timeRange: CMTimeRange(start: constantStart, end: constantEnd))
-        }
-        if fadeOut > 0 {
-            input.setVolumeRamp(fromStartVolume: level, toEndVolume: 0,
-                                timeRange: CMTimeRange(start: constantEnd, end: range.end))
+    /// Outgoing clip, mirrored: `remaining` is the time left until the clip ends.
+    private static func transitionOut(at remaining: Double, overlap: Double, kind: Transition.Kind?) -> Double {
+        transitionIn(at: remaining, overlap: overlap, kind: kind)
+    }
+
+    /// Writes `envelope` (seconds from the start of `range` → linear level) as volume ramps.
+    ///
+    /// Every stretch is an explicit ramp (a flat one where the level is constant): AVFoundation
+    /// interpolates linearly between consecutive `setVolume(_:at:)` points rather than holding each
+    /// value. Between breakpoints, a stretch where several factors change at once (and so isn't
+    /// linear) is split into short ramps.
+    private static func emit(_ envelope: (Double) -> Double, over range: CMTimeRange, breakpoints: [Double],
+                             to input: AVMutableAudioMixInputParameters) {
+        let duration = range.duration.seconds
+        let points = Set(breakpoints.map { min(max($0, 0), duration) }).sorted()
+        for (a, b) in zip(points, points.dropFirst()) where b - a > 1e-6 {
+            let startLevel = envelope(a), endLevel = envelope(b - 1e-6)
+            let isLinear = abs(envelope((a + b) / 2) - (startLevel + endLevel) / 2) < 1e-4
+            let steps = isLinear ? 1 : max(2, Int(((b - a) / 0.05).rounded(.up)))
+            for step in 0..<steps {
+                let t0 = a + (b - a) * Double(step) / Double(steps)
+                let t1 = a + (b - a) * Double(step + 1) / Double(steps)
+                let start = range.start + Timecode.time(seconds: t0)
+                let end = step == steps - 1 && b == duration ? range.end : range.start + Timecode.time(seconds: t1)
+                guard end > start else { continue }
+                input.setVolumeRamp(fromStartVolume: Float(envelope(t0)), toEndVolume: Float(envelope(min(t1, b - 1e-6))),
+                                    timeRange: CMTimeRange(start: start, end: end))
+            }
         }
     }
 }
