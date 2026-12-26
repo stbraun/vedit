@@ -4,75 +4,118 @@ struct ContentView: View {
     @Environment(EditorProject.self) private var project
     @Environment(PlayerController.self) private var player
     @State private var isDropTargeted = false
+    @State private var playbackClipIDs: Set<Clip.ID> = []
 
     var body: some View {
         @Bindable var project = project
 
-        Group {
-            if let clip = project.selectedClip {
-                VStack(spacing: 0) {
-                    PlayerView(player: player.player)
-                        .frame(minHeight: 200, maxHeight: .infinity)
-                        .background(.black)
-                    Divider()
-                    TransportBar()
-                    Divider()
-                    TimelineView(clip: clip)
-                        .id(clip.id)
+        content
+            .overlay { loadingOverlay }
+            .overlay { dropHighlight }
+            .dropDestination(for: URL.self) { urls, _ in
+                guard !urls.isEmpty else { return false }
+                Task { await project.receive(urls: urls) }
+                return true
+            } isTargeted: { isDropTargeted = $0 }
+            .fileImporter(isPresented: $project.isImporterPresented,
+                          allowedContentTypes: Clip.supportedTypes,
+                          allowsMultipleSelection: true) { result in
+                if case .success(let urls) = result {
+                    Task { await project.importPicked(urls: urls) }
                 }
-            } else {
-                emptyState
+            }
+            .sheet(isPresented: $project.isExportPresented) {
+                ExportSheet()
+            }
+            .alert("Could not open video",
+                   isPresented: Binding(get: { project.errorMessage != nil },
+                                        set: { if !$0 { project.errorMessage = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(project.errorMessage ?? "")
+            }
+            // Files opened from Finder ("Open With", double-click, dock drop).
+            .onOpenURL { url in
+                Task { await project.receive(urls: [url]) }
+            }
+            .task(id: project.sequenceKey) {
+                await rebuildPlayback()
+            }
+            .navigationTitle(title)
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if project.isEmpty {
+            emptyState
+        } else {
+            VStack(spacing: 0) {
+                PlayerView(player: player.player)
+                    .frame(minHeight: 200, maxHeight: .infinity)
+                    .background(.black)
+                Divider()
+                TransportBar()
+                Divider()
+                TimelineView()
             }
         }
-        .overlay {
-            if project.isLoading {
-                ProgressView("Loading…")
-                    .padding()
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
-            }
+    }
+
+    private var title: String {
+        switch project.clips.count {
+        case 0: "VEdit"
+        case 1: project.clips[0].name
+        default: "\(project.clips[0].name) + \(project.clips.count - 1) more"
         }
-        .overlay {
-            if isDropTargeted {
-                RoundedRectangle(cornerRadius: 8)
-                    .strokeBorder(Color.accentColor, lineWidth: 3)
-                    .padding(4)
-                    .allowsHitTesting(false)
-            }
+    }
+
+    /// Re-joins the clips for playback whenever their order or ranges change. The playhead stays
+    /// put when the project was edited, and starts at zero when it was replaced by new files.
+    private func rebuildPlayback() async {
+        let clips = project.clips
+        guard !clips.isEmpty else {
+            player.unload()
+            playbackClipIDs = []
+            return
         }
-        .dropDestination(for: URL.self) { urls, _ in
-            guard let url = urls.first else { return false }
-            Task { await project.open(url: url) }
-            return true
-        } isTargeted: { isDropTargeted = $0 }
-        .fileImporter(isPresented: $project.isImporterPresented, allowedContentTypes: Clip.supportedTypes) { result in
-            if case .success(let url) = result {
-                Task { await project.open(url: url) }
-            }
+        let ids = Set(clips.map(\.id))
+        let keepPosition = !ids.isDisjoint(with: playbackClipIDs)
+        do {
+            let sequence = try await SequenceBuilder.build(clips)
+            guard !Task.isCancelled else { return }
+            player.load(sequence, keepPosition: keepPosition)
+            playbackClipIDs = ids
+        } catch {
+            project.errorMessage = error.localizedDescription
         }
-        .alert("Could not open video",
-               isPresented: Binding(get: { project.errorMessage != nil },
-                                    set: { if !$0 { project.errorMessage = nil } })) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(project.errorMessage ?? "")
+    }
+
+    @ViewBuilder
+    private var loadingOverlay: some View {
+        if project.isLoading {
+            ProgressView("Loading…")
+                .padding()
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
         }
-        // Files opened from Finder ("Open With", double-click, dock drop).
-        .onOpenURL { url in
-            Task { await project.open(url: url) }
+    }
+
+    @ViewBuilder
+    private var dropHighlight: some View {
+        if isDropTargeted {
+            RoundedRectangle(cornerRadius: 8)
+                .strokeBorder(Color.accentColor, lineWidth: 3)
+                .padding(4)
+                .allowsHitTesting(false)
         }
-        .onChange(of: project.selectedClipID, initial: true) {
-            if let clip = project.selectedClip { player.load(clip) }
-        }
-        .navigationTitle(project.selectedClip?.name ?? "VEdit")
     }
 
     private var emptyState: some View {
         ContentUnavailableView {
             Label("No Video", systemImage: "film.stack")
         } description: {
-            Text("Open a QuickTime movie (.mov) or drop one here.")
+            Text("Open one or more QuickTime movies (.mov) or drop them here. They are joined in order.")
         } actions: {
-            Button("Open…") { project.isImporterPresented = true }
+            Button("Open…") { project.requestImport(.replace) }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
         }

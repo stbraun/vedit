@@ -39,18 +39,32 @@ final class PlayerController {
         }
     }
 
-    /// Plays `item` (a single asset now, a composition later). Starts paused at the first frame.
-    func load(_ item: AVPlayerItem, duration: CMTime, frameRate: Double) {
+    /// Plays `item`, paused. With `keepPosition` the playhead stays where it was (clamped to the
+    /// new duration), e.g. after reordering clips; otherwise it starts at the first frame.
+    func load(_ item: AVPlayerItem, duration: CMTime, frameRate: Double, keepPosition: Bool = false) {
+        let position = keepPosition ? Timecode.clamp(currentTime, to: duration) : .zero
         player.pause()
         player.replaceCurrentItem(with: item)
         self.duration = duration
         self.frameRate = frameRate
-        currentTime = .zero
         hasItem = true
+        currentTime = position
+        if position != .zero {
+            player.seek(to: position, toleranceBefore: .zero, toleranceAfter: .zero)
+        }
     }
 
-    func load(_ clip: Clip) {
-        load(AVPlayerItem(asset: clip.asset), duration: clip.duration, frameRate: clip.frameRate)
+    func load(_ sequence: JoinedSequence, keepPosition: Bool) {
+        load(sequence.makePlayerItem(), duration: sequence.duration, frameRate: sequence.frameRate,
+             keepPosition: keepPosition)
+    }
+
+    func unload() {
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        duration = .zero
+        currentTime = .zero
+        hasItem = false
     }
 
     func togglePlayback() {

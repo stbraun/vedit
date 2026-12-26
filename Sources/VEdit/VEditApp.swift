@@ -14,11 +14,46 @@ struct VEditApp: App {
         }
         .defaultSize(width: 1100, height: 760)
         .commands {
-            CommandGroup(replacing: .newItem) {
-                Button("Open…") { appDelegate.project.isImporterPresented = true }
-                    .keyboardShortcut("o")
-            }
+            FileCommands(project: appDelegate.project)
+            ClipCommands(project: appDelegate.project)
             PlaybackCommands(player: appDelegate.player)
+        }
+    }
+}
+
+struct FileCommands: Commands {
+    let project: EditorProject
+
+    var body: some Commands {
+        CommandGroup(replacing: .newItem) {
+            Button("Open…") { project.requestImport(.replace) }
+                .keyboardShortcut("o")
+            Button("Add Clips…") { project.requestImport(.append) }
+                .keyboardShortcut("i")
+            Divider()
+            Button("Export…") { project.isExportPresented = true }
+                .keyboardShortcut("e")
+                .disabled(project.isEmpty)
+        }
+    }
+}
+
+struct ClipCommands: Commands {
+    let project: EditorProject
+
+    var body: some Commands {
+        CommandMenu("Clip") {
+            let selected = project.selectedClipID
+            Button("Move Left") { if let selected { project.move(selected, by: -1) } }
+                .keyboardShortcut(.leftArrow, modifiers: [.command, .option])
+                .disabled(!project.canMove(selected, by: -1))
+            Button("Move Right") { if let selected { project.move(selected, by: 1) } }
+                .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
+                .disabled(!project.canMove(selected, by: 1))
+            Divider()
+            Button("Remove from Timeline") { if let selected { project.remove(selected) } }
+                .keyboardShortcut(.delete, modifiers: [])
+                .disabled(selected == nil)
         }
     }
 }
@@ -68,12 +103,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.activate()
 
-        // `swift run VEdit path/to/movie.mov` opens the file directly.
-        let fileArgs = CommandLine.arguments.dropFirst().filter { !$0.hasPrefix("-") }
-        if let path = fileArgs.first {
-            let url = URL(fileURLWithPath: path).standardizedFileURL
-            Task { await project.open(url: url) }
+        // `swift run VEdit a.mov b.mov` opens the files, joined in that order.
+        let urls = Self.fileArguments(Array(CommandLine.arguments.dropFirst()))
+        if !urls.isEmpty {
+            Task { await project.open(urls: urls) }
         }
+    }
+
+    /// File paths from the command line, skipping `-Flag value` pairs that macOS or Xcode may add.
+    nonisolated static func fileArguments(_ arguments: [String]) -> [URL] {
+        var urls: [URL] = []
+        var skipNext = false
+        for argument in arguments {
+            if skipNext { skipNext = false; continue }
+            if argument.hasPrefix("-") { skipNext = true; continue }
+            urls.append(URL(fileURLWithPath: argument).standardizedFileURL)
+        }
+        return urls
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }

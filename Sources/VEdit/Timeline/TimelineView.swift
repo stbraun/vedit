@@ -1,19 +1,28 @@
 import CoreMedia
 import SwiftUI
 
-/// Ruler, thumbnail strip and playhead. Click or drag to scrub; the slider zooms.
+/// The joined sequence: ruler (drag to scrub), a track with one strip per clip (click to select
+/// and seek, drag to reorder), and the playhead. The slider zooms.
 struct TimelineView: View {
-    let clip: Clip
+    @Environment(EditorProject.self) private var project
     @Environment(PlayerController.self) private var player
 
-    @State private var thumbnails = ThumbnailGenerator()
     @State private var zoom: Double = 1
     @State private var visibleRect: CGRect = .zero
     @State private var scrollPosition = ScrollPosition(edge: .leading)
+    @State private var drag: ClipDrag?
+
+    private struct ClipDrag {
+        let clipID: Clip.ID
+        var translation: CGFloat = 0
+        var isMoving = false
+        var targetIndex: Int
+    }
 
     private let rulerHeight: CGFloat = 22
     private let stripHeight: CGFloat = 64
     private let horizontalInset: CGFloat = 12
+    private let dragThreshold: CGFloat = 4
 
     var body: some View {
         VStack(spacing: 0) {
@@ -27,18 +36,31 @@ struct TimelineView: View {
         .background(.background.secondary)
     }
 
+    // MARK: Header
+
     private var header: some View {
         HStack(spacing: 8) {
-            Label(clip.name, systemImage: "film")
-                .lineLimit(1)
-                .truncationMode(.middle)
-            Text("\(Int(clip.naturalSize.width))×\(Int(clip.naturalSize.height)) · \(formattedFPS) fps\(clip.hasAudio ? " · audio" : "")")
-                .foregroundStyle(.secondary)
+            Text(sequenceSummary)
+            if let clip = project.selectedClip {
+                Divider().frame(height: 14)
+                Label(clip.name, systemImage: "film")
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text(clipDetails(clip))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
             Spacer()
+            Button { project.requestImport(.append) } label: {
+                Label("Add Clips…", systemImage: "plus")
+            }
+            .controlSize(.small)
+            .help("Append videos to the end of the timeline (⌘I)")
+            Divider().frame(height: 14)
             Image(systemName: "minus.magnifyingglass")
                 .foregroundStyle(.secondary)
             Slider(value: $zoom, in: 1...40)
-                .frame(width: 140)
+                .frame(width: 120)
                 .controlSize(.small)
                 .help("Zoom timeline")
             Image(systemName: "plus.magnifyingglass")
@@ -52,22 +74,26 @@ struct TimelineView: View {
         .padding(.vertical, 6)
     }
 
-    private var formattedFPS: String {
-        let fps = clip.frameRate
-        return fps == fps.rounded() ? String(Int(fps)) : String(format: "%.2f", fps)
+    private var sequenceSummary: String {
+        let count = project.clips.count
+        let total = Timecode.string(for: project.totalDuration, fps: player.frameRate)
+        return "\(count) clip\(count == 1 ? "" : "s") · \(total)"
     }
 
+    private func clipDetails(_ clip: Clip) -> String {
+        let fps = clip.frameRate == clip.frameRate.rounded()
+            ? String(Int(clip.frameRate)) : String(format: "%.2f", clip.frameRate)
+        return "\(Int(clip.naturalSize.width))×\(Int(clip.naturalSize.height)) · \(fps) fps"
+            + (clip.hasAudio ? " · audio" : "")
+    }
+
+    // MARK: Timeline
+
     private func timeline(viewportWidth: CGFloat) -> some View {
-        let duration = max(clip.duration.seconds, 0.001)
+        let duration = max(project.totalDuration.seconds, 0.001)
         let fitWidth = max(viewportWidth - 2 * horizontalInset, 1)
         let contentWidth = (fitWidth * zoom).rounded()
         let pixelsPerSecond = contentWidth / duration
-
-        let tileWidth = max(stripHeight * clip.aspectRatio, 16)
-        let tileCount = min(max(Int((contentWidth / tileWidth).rounded(.up)), 1), 400)
-        let request = ThumbnailGenerator.Request(
-            clipID: clip.id, count: tileCount, tileSize: CGSize(width: tileWidth, height: stripHeight))
-
         let playheadX = player.currentTime.seconds * pixelsPerSecond
 
         return ScrollView(.horizontal) {
@@ -75,16 +101,15 @@ struct TimelineView: View {
                 VStack(spacing: 0) {
                     TimeRulerView(duration: duration, pixelsPerSecond: pixelsPerSecond)
                         .frame(width: contentWidth, height: rulerHeight)
-                    thumbnailStrip(count: tileCount, tileWidth: tileWidth)
-                        .frame(width: contentWidth, height: stripHeight, alignment: .leading)
-                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                        .contentShape(Rectangle())
+                        .gesture(scrubGesture(pixelsPerSecond: pixelsPerSecond))
+                    clipTrack(pixelsPerSecond: pixelsPerSecond)
+                        .frame(width: contentWidth, height: stripHeight, alignment: .topLeading)
                 }
                 playhead
                     .offset(x: playheadX - 6)
             }
             .frame(width: contentWidth, alignment: .leading)
-            .contentShape(Rectangle())
-            .gesture(scrubGesture(pixelsPerSecond: pixelsPerSecond))
             .padding(.horizontal, horizontalInset)
             .padding(.vertical, 6)
         }
@@ -96,31 +121,62 @@ struct TimelineView: View {
         .onChange(of: player.currentTime) {
             followPlayhead(x: playheadX + horizontalInset)
         }
-        .task(id: request) {
-            // Debounce: resizing and zooming produce many requests in a row.
-            try? await Task.sleep(for: .milliseconds(150))
-            guard !Task.isCancelled else { return }
-            await thumbnails.generate(request, asset: clip.asset, duration: clip.duration)
-        }
     }
 
-    private func thumbnailStrip(count: Int, tileWidth: CGFloat) -> some View {
-        HStack(spacing: 0) {
-            ForEach(0..<count, id: \.self) { index in
-                Group {
-                    if thumbnails.current?.count == count, let image = thumbnails.images[index] {
-                        Image(decorative: image, scale: 1)
-                            .resizable()
-                            .aspectRatio(contentMode: .fill)
-                    } else {
-                        Rectangle().fill(.quaternary)
-                    }
-                }
-                .frame(width: tileWidth, height: stripHeight)
-                .clipped()
+    private func clipTrack(pixelsPerSecond: Double) -> some View {
+        let segments = project.segments
+        let positions = layoutPositions(segments, pixelsPerSecond: pixelsPerSecond)
+
+        return ZStack(alignment: .topLeading) {
+            ForEach(segments) { segment in
+                let isDragged = drag?.clipID == segment.id && drag?.isMoving == true
+                ClipStripView(
+                    clip: segment.clip,
+                    width: max(segment.duration.seconds * pixelsPerSecond, 2),
+                    height: stripHeight,
+                    isSelected: segment.id == project.selectedClipID
+                )
+                .offset(x: positions[segment.id] ?? 0)
+                .zIndex(isDragged ? 1 : 0)
+                .opacity(isDragged ? 0.8 : 1)
+                .shadow(radius: isDragged ? 6 : 0)
+                .contextMenu { clipMenu(segment.clip) }
             }
         }
-        .background(.black)
+        .animation(.easeOut(duration: 0.15), value: drag?.targetIndex)
+        .contentShape(Rectangle())
+        .gesture(clipGesture(segments: segments, pixelsPerSecond: pixelsPerSecond))
+    }
+
+    /// X position of every clip. While a clip is dragged, the others make room at the drop position
+    /// and the dragged clip follows the pointer.
+    private func layoutPositions(_ segments: [EditorProject.Segment], pixelsPerSecond: Double) -> [Clip.ID: CGFloat] {
+        var positions: [Clip.ID: CGFloat] = [:]
+        guard let drag, drag.isMoving, let dragged = segments.first(where: { $0.id == drag.clipID }) else {
+            for segment in segments { positions[segment.id] = segment.start.seconds * pixelsPerSecond }
+            return positions
+        }
+        var order = segments.filter { $0.id != drag.clipID }
+        order.insert(dragged, at: min(drag.targetIndex, order.count))
+        var x: CGFloat = 0
+        for segment in order {
+            positions[segment.id] = x
+            x += segment.duration.seconds * pixelsPerSecond
+        }
+        positions[dragged.id] = dragged.start.seconds * pixelsPerSecond + drag.translation
+        return positions
+    }
+
+    @ViewBuilder
+    private func clipMenu(_ clip: Clip) -> some View {
+        Button("Move Left") { project.move(clip.id, by: -1) }
+            .disabled(!project.canMove(clip.id, by: -1))
+        Button("Move Right") { project.move(clip.id, by: 1) }
+            .disabled(!project.canMove(clip.id, by: 1))
+        Divider()
+        Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([clip.url]) }
+        Divider()
+        Button("Remove from Timeline", role: .destructive) { project.remove(clip.id) }
     }
 
     private var playhead: some View {
@@ -136,12 +192,57 @@ struct TimelineView: View {
         .allowsHitTesting(false)
     }
 
+    // MARK: Gestures
+
     private func scrubGesture(pixelsPerSecond: Double) -> some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .local)
             .onChanged { value in
                 if player.isPlaying { player.pause() }
                 player.seek(toSeconds: value.location.x / pixelsPerSecond)
             }
+    }
+
+    /// Click: select the clip and move the playhead there. Drag: reorder the clip.
+    private func clipGesture(segments: [EditorProject.Segment], pixelsPerSecond: Double) -> some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .local)
+            .onChanged { value in
+                if drag == nil {
+                    let time = Timecode.time(seconds: value.startLocation.x / pixelsPerSecond)
+                    guard let segment = project.segment(at: time),
+                          let index = segments.firstIndex(where: { $0.id == segment.id }) else { return }
+                    drag = ClipDrag(clipID: segment.id, targetIndex: index)
+                }
+                guard var current = drag else { return }
+                if !current.isMoving, abs(value.translation.width) < dragThreshold { return }
+                current.isMoving = true
+                current.translation = value.translation.width
+                current.targetIndex = dropIndex(for: current, segments: segments, pixelsPerSecond: pixelsPerSecond)
+                drag = current
+            }
+            .onEnded { value in
+                defer { drag = nil }
+                guard let current = drag else { return }
+                if current.isMoving {
+                    project.move(current.clipID, to: current.targetIndex)
+                } else {
+                    project.selectedClipID = current.clipID
+                    player.seek(toSeconds: value.location.x / pixelsPerSecond)
+                }
+            }
+    }
+
+    /// Where the dragged clip would land: the number of other clips whose center lies left of its center.
+    private func dropIndex(for drag: ClipDrag, segments: [EditorProject.Segment], pixelsPerSecond: Double) -> Int {
+        guard let dragged = segments.first(where: { $0.id == drag.clipID }) else { return drag.targetIndex }
+        let center = (dragged.start.seconds + dragged.duration.seconds / 2) * pixelsPerSecond + drag.translation
+        var x: CGFloat = 0
+        var index = 0
+        for segment in segments where segment.id != drag.clipID {
+            let width = segment.duration.seconds * pixelsPerSecond
+            if x + width / 2 < center { index += 1 }
+            x += width
+        }
+        return index
     }
 
     /// Keeps the playhead in view while playing when the timeline is zoomed in.
