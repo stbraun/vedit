@@ -1,0 +1,168 @@
+import CoreMedia
+import SwiftUI
+
+/// Side panel for audio: the selected clip's levels, loudness normalization, and the music track.
+struct AudioInspector: View {
+    @Environment(EditorProject.self) private var project
+
+    var body: some View {
+        Form {
+            clipSection
+            normalizationSection
+            musicSection
+        }
+        .formStyle(.grouped)
+    }
+
+    // MARK: Clip
+
+    @ViewBuilder
+    private var clipSection: some View {
+        Section {
+            if let clip = project.selectedClip {
+                if clip.hasAudio {
+                    AudioControls(
+                        settings: clip.audio,
+                        maxFade: min(AudioSettings.maxFade, clip.usedDuration.seconds / 2),
+                        onBeginEdit: { project.registerUndo($0) },
+                        onChange: { name, change in project.updateAudio(of: clip.id, undoName: name, change) })
+                    LabeledContent("Loudness") {
+                        Text(loudnessText(url: clip.url, range: clip.sourceRange,
+                                          normalizationDB: project.normalizationGainDB(for: clip)))
+                            .foregroundStyle(.secondary)
+                    }
+                } else {
+                    Text("This clip has no sound.").foregroundStyle(.secondary)
+                }
+            } else {
+                Text("Select a clip in the timeline to adjust its sound.").foregroundStyle(.secondary)
+            }
+        } header: {
+            Text(project.selectedClip.map { "Clip Audio – \($0.name)" } ?? "Clip Audio")
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+    }
+
+    // MARK: Normalization
+
+    private var normalizationSection: some View {
+        Section("Loudness Normalization") {
+            Toggle("Normalize loudness", isOn: Binding(
+                get: { project.normalization.isEnabled },
+                set: { enabled in
+                    var value = project.normalization
+                    value.isEnabled = enabled
+                    project.setNormalization(value)
+                }))
+            Picker("Target", selection: Binding(
+                get: { project.normalization.targetLUFS },
+                set: { target in
+                    var value = project.normalization
+                    value.targetLUFS = target
+                    project.setNormalization(value)
+                })) {
+                ForEach(Normalization.targets) { Text($0.label).tag($0.lufs) }
+            }
+            .disabled(!project.normalization.isEnabled)
+            Text("Brings every clip and the music to the same perceived loudness (EBU R128). "
+                 + "Boosts are limited so peaks stay below \(Int(Normalization.peakCeilingDBFS)) dBFS. "
+                 + "Volume settings apply on top.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    // MARK: Music
+
+    @ViewBuilder
+    private var musicSection: some View {
+        Section("Background Music") {
+            if let music = project.music {
+                LabeledContent("File") {
+                    Text(music.name).lineLimit(1).truncationMode(.middle)
+                }
+                LabeledContent("Length") {
+                    Text(String(format: "%.1f s", music.duration.seconds)).monospacedDigit()
+                }
+                AudioControls(
+                    settings: music.audio,
+                    maxFade: AudioSettings.maxFade,
+                    onBeginEdit: { project.registerUndo($0) },
+                    onChange: { name, change in project.updateMusic(undoName: name) { change(&$0.audio) } })
+                Toggle("Loop until the video ends", isOn: Binding(
+                    get: { music.loops },
+                    set: { loops in project.updateMusic(undoName: "Loop Music") { $0.loops = loops } }))
+                LabeledContent("Loudness") {
+                    Text(loudnessText(url: music.url, range: CMTimeRange(start: .zero, duration: music.duration),
+                                      normalizationDB: project.normalizationGainDB(for: music)))
+                        .foregroundStyle(.secondary)
+                }
+                HStack {
+                    Button("Replace…") { project.requestImport(.music) }
+                    Spacer()
+                    Button("Remove", role: .destructive) { project.removeMusic() }
+                }
+            } else {
+                Text("Add a music or voice-over file. It plays from the start and is cut at the end of the video.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button("Add Music…") { project.requestImport(.music) }
+                    .disabled(project.isEmpty)
+            }
+        }
+    }
+
+    private func loudnessText(url: URL, range: CMTimeRange, normalizationDB: Double) -> String {
+        switch project.analyses.state(for: url) {
+        case .ready(let analysis):
+            guard let lufs = analysis.integratedLoudness(from: range.start.seconds, to: range.end.seconds) else {
+                return "silent"
+            }
+            var text = String(format: "%.1f LUFS", lufs)
+            if project.normalization.isEnabled { text += String(format: ", normalized %+.1f dB", normalizationDB) }
+            return text
+        case .unavailable(let reason): return reason
+        case .analyzing, nil: return "analyzing…"
+        }
+    }
+}
+
+/// Volume, mute and fades for one audio source.
+private struct AudioControls: View {
+    let settings: AudioSettings
+    let maxFade: Double
+    /// Called once when a slider drag starts, with the undo action name.
+    let onBeginEdit: (String) -> Void
+    /// Applies a change; the name is set for discrete changes (record undo), nil during drags.
+    let onChange: (String?, (inout AudioSettings) -> Void) -> Void
+
+    var body: some View {
+        slider("Volume", value: settings.gainDB, range: AudioSettings.gainRange, format: "%+.1f dB",
+               reset: 0) { $0.gainDB = $1 }
+        Toggle("Mute", isOn: Binding(
+            get: { settings.isMuted },
+            set: { muted in onChange(muted ? "Mute" : "Unmute") { $0.isMuted = muted } }))
+        slider("Fade in", value: min(settings.fadeIn, maxFade), range: 0...max(maxFade, 0.1), format: "%.1f s",
+               reset: 0) { $0.fadeIn = $1 }
+        slider("Fade out", value: min(settings.fadeOut, maxFade), range: 0...max(maxFade, 0.1), format: "%.1f s",
+               reset: 0) { $0.fadeOut = $1 }
+    }
+
+    private func slider(_ title: String, value: Double, range: ClosedRange<Double>, format: String,
+                        reset: Double, apply: @escaping (inout AudioSettings, Double) -> Void) -> some View {
+        LabeledContent(title) {
+            HStack {
+                Slider(value: Binding(get: { value }, set: { new in onChange(nil) { apply(&$0, new) } }),
+                       in: range) { editing in
+                    if editing { onBeginEdit(title) }
+                }
+                Text(String(format: format, value))
+                    .monospacedDigit()
+                    .frame(width: 64, alignment: .trailing)
+                    .onTapGesture(count: 2) { onChange(title) { apply(&$0, reset) } }
+                    .help("Double-click to reset")
+            }
+        }
+    }
+}

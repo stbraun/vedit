@@ -31,6 +31,10 @@ struct TimelineView: View {
 
     private let rulerHeight: CGFloat = 22
     private let stripHeight: CGFloat = 64
+    private let waveformHeight: CGFloat = 30
+    private let musicHeight: CGFloat = 32
+    private var trackHeight: CGFloat { stripHeight + waveformHeight }
+    private var contentHeight: CGFloat { rulerHeight + trackHeight + (project.music == nil ? 0 : musicHeight + 4) }
     private let horizontalInset: CGFloat = 12
     private let dragThreshold: CGFloat = 4
 
@@ -41,7 +45,7 @@ struct TimelineView: View {
             GeometryReader { geometry in
                 timeline(viewportWidth: geometry.size.width)
             }
-            .frame(height: rulerHeight + stripHeight + 12)
+            .frame(height: contentHeight + 12)
         }
         .background(.background.secondary)
     }
@@ -120,7 +124,12 @@ struct TimelineView: View {
                         .contentShape(Rectangle())
                         .gesture(scrubGesture(pixelsPerSecond: pixelsPerSecond))
                     clipTrack(pixelsPerSecond: pixelsPerSecond)
-                        .frame(width: contentWidth, height: stripHeight, alignment: .topLeading)
+                        .frame(width: contentWidth, height: trackHeight, alignment: .topLeading)
+                    if let music = project.music {
+                        musicRow(music, pixelsPerSecond: pixelsPerSecond)
+                            .frame(width: contentWidth, height: musicHeight, alignment: .leading)
+                            .padding(.top, 4)
+                    }
                 }
                 playhead
                     .offset(x: playheadX - 6)
@@ -152,6 +161,8 @@ struct TimelineView: View {
                     range: activeTrim?.proposed ?? segment.clip.sourceRange,
                     pixelsPerSecond: pixelsPerSecond,
                     height: stripHeight,
+                    waveformHeight: waveformHeight,
+                    audio: audioState(for: segment.clip),
                     isSelected: segment.id == project.selectedClipID,
                     isTrimming: activeTrim != nil,
                     onTrimChanged: { edge, dx in
@@ -214,8 +225,59 @@ struct TimelineView: View {
                 .frame(width: 2)
         }
         .foregroundStyle(.red)
-        .frame(width: 12, height: rulerHeight + stripHeight)
+        .frame(width: 12, height: contentHeight)
         .allowsHitTesting(false)
+    }
+
+    // MARK: Audio
+
+    private func audioState(for clip: Clip) -> ClipStripView.AudioState {
+        guard clip.hasAudio else { return .none }
+        switch project.analyses.state(for: clip.url) {
+        case .ready(let analysis):
+            let normalization = project.normalizationGainDB(for: clip)
+            return .ready(analysis, gainDB: AudioLevels.totalGainDB(clip.audio, normalizationDB: normalization))
+        case .unavailable: return .none
+        case .analyzing, nil: return .analyzing
+        }
+    }
+
+    /// The music track under the clips: from 0:00 to where the music (or the video) ends.
+    private func musicRow(_ music: MusicTrack, pixelsPerSecond: Double) -> some View {
+        let total = project.totalDuration.seconds
+        let musicDuration = music.duration.seconds
+        let coverage = music.loops ? total : min(musicDuration, total)
+        let width = max(coverage * pixelsPerSecond, 2)
+        let gain = Double(AudioLevels.linear(AudioLevels.totalGainDB(
+            music.audio, normalizationDB: project.normalizationGainDB(for: music))))
+        let settings = music.audio
+
+        return ZStack(alignment: .leading) {
+            Color.purple.opacity(0.25)
+            WaveformView(
+                analysis: project.analyses.analysis(for: music.url), pixelsPerSecond: pixelsPerSecond,
+                sourceTime: { music.loops ? $0.truncatingRemainder(dividingBy: musicDuration) : $0 },
+                level: { gain * AudioLevels.fadeEnvelope(at: $0, duration: coverage, settings: settings) },
+                color: .purple)
+            Label(music.name + (music.loops ? " (loop)" : ""), systemImage: "music.note")
+                .font(.caption2.weight(.semibold))
+                .lineLimit(1)
+                .foregroundStyle(.white)
+                .padding(.horizontal, 6)
+                .shadow(radius: 2)
+        }
+        .frame(width: width, height: musicHeight)
+        .clipShape(RoundedRectangle(cornerRadius: 4))
+        .overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(.purple.opacity(0.7), lineWidth: 1) }
+        .contextMenu {
+            Toggle("Loop Music", isOn: Binding(
+                get: { music.loops },
+                set: { loops in project.updateMusic(undoName: "Loop Music") { $0.loops = loops } }))
+            Button("Replace Music…") { project.requestImport(.music) }
+            Divider()
+            Button("Remove Music", role: .destructive) { project.removeMusic() }
+        }
+        .help("Background music: \(music.name)")
     }
 
     // MARK: Trimming

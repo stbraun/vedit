@@ -31,6 +31,9 @@ struct FileCommands: Commands {
                 .keyboardShortcut("o")
             Button("Add Clips…") { project.requestImport(.append) }
                 .keyboardShortcut("i")
+            Button(project.music == nil ? "Add Music…" : "Replace Music…") { project.requestImport(.music) }
+                .keyboardShortcut("m", modifiers: [.command, .shift])
+                .disabled(project.isEmpty)
             Divider()
             Button("Export…") { project.isExportPresented = true }
                 .keyboardShortcut("e")

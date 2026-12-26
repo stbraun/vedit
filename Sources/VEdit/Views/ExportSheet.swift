@@ -13,8 +13,19 @@ struct ExportSheet: View {
     private var clipsMatch: Bool {
         SequenceBuilder.isPassthroughCompatible(project.clips, format: automatic)
     }
-    private var canPassthrough: Bool {
+    private var videoCanPassthrough: Bool {
         SequenceBuilder.isPassthroughCompatible(project.clips, format: format)
+    }
+    private var canPassthrough: Bool { videoCanPassthrough && !project.hasAudioChanges }
+
+    private var audioSummary: String {
+        var parts: [String] = []
+        if project.clips.contains(where: { !$0.audio.isNeutral }) { parts.append("clip levels adjusted") }
+        if project.normalization.isEnabled {
+            parts.append("normalized to \(Int(project.normalization.targetLUFS)) LUFS")
+        }
+        if let music = project.music { parts.append("music: \(music.name)") }
+        return parts.isEmpty ? "unchanged" : parts.joined(separator: ", ")
     }
 
     var body: some View {
@@ -35,6 +46,10 @@ struct ExportSheet: View {
                     Text("Duration:").foregroundStyle(.secondary)
                     Text(Timecode.string(for: project.totalDuration, fps: format.frameRate))
                         .monospacedDigit()
+                }
+                GridRow {
+                    Text("Audio:").foregroundStyle(.secondary)
+                    Text(audioSummary).lineLimit(2)
                 }
                 GridRow {
                     Text("Size:").foregroundStyle(.secondary)
@@ -110,9 +125,13 @@ struct ExportSheet: View {
                 ? "All clips match the output format, so they are joined without re-encoding: fast and lossless."
                 : "Clips are re-encoded. Choose original quality for a faster, lossless export."
         }
-        let reason = clipsMatch
-            ? "The output format differs from the clips, so they are re-encoded."
-            : "The clips differ in codec, size, orientation or frame rate, so they are re-encoded."
+        let reason = if !clipsMatch {
+            "The clips differ in codec, size, orientation or frame rate, so they are re-encoded."
+        } else if !videoCanPassthrough {
+            "The output format differs from the clips, so they are re-encoded."
+        } else {
+            "The audio has been changed (levels, fades, normalization or music), so the video is re-encoded too."
+        }
         return reason + " Clips with a different aspect ratio are letterboxed."
     }
 
@@ -153,6 +172,6 @@ struct ExportSheet: View {
         panel.nameFieldStringValue = "Joined.mov"
         panel.directoryURL = project.clips.first?.url.deletingLastPathComponent()
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        exporter.start(clips: project.clips, format: format, preset: preset, to: url)
+        exporter.start(project.snapshot, analyses: project.analyses, format: format, preset: preset, to: url)
     }
 }

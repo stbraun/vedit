@@ -28,12 +28,15 @@ enum ExportPreset: String, CaseIterable, Identifiable {
 enum ExportError: LocalizedError {
     case cannotCreateSession
     case passthroughNotPossible
+    case audioNeedsReencoding
 
     var errorDescription: String? {
         switch self {
         case .cannotCreateSession: "The export could not be started with the chosen format."
         case .passthroughNotPossible:
             "The clips differ from each other or from the chosen output format, so they must be re-encoded."
+        case .audioNeedsReencoding:
+            "The audio has been changed (levels, fades, normalization or music), so the video must be re-encoded."
         }
     }
 }
@@ -57,12 +60,13 @@ final class Exporter {
         if case .exporting = state { true } else { false }
     }
 
-    func start(clips: [Clip], format: OutputFormat, preset: ExportPreset, to url: URL) {
+    func start(_ project: ProjectSnapshot, analyses: AudioAnalysisStore, format: OutputFormat,
+               preset: ExportPreset, to url: URL) {
         task?.cancel()
         state = .exporting(progress: 0)
         task = Task {
             do {
-                try await Self.export(clips: clips, format: format, preset: preset, to: url) { [weak self] progress in
+                try await Self.export(project, analyses: analyses, format: format, preset: preset, to: url) { [weak self] progress in
                     self?.state = .exporting(progress: progress)
                 }
                 state = .finished(url)
@@ -86,21 +90,35 @@ final class Exporter {
         state = .idle
     }
 
-    /// Joins `clips` at `format` (default: the largest clip's) and writes them to `url`,
-    /// replacing any existing file.
     static func export(
         clips: [Clip], format: OutputFormat? = nil, preset: ExportPreset, to url: URL,
         progress: @escaping @MainActor (Double) -> Void = { _ in }
     ) async throws {
-        let sequence = try await SequenceBuilder.build(clips, format: format)
-        if preset == .passthrough, !sequence.isPassthroughCompatible {
-            throw ExportError.passthroughNotPossible
+        try await export(ProjectSnapshot(clips: clips), format: format, preset: preset, to: url, progress: progress)
+    }
+
+    /// Joins the project at `format` (default: the largest clip's) with its audio mix and writes
+    /// it to `url`, replacing any existing file. Waits for loudness analysis if normalization is on.
+    static func export(
+        _ project: ProjectSnapshot, analyses: AudioAnalysisStore = AudioAnalysisStore(),
+        format: OutputFormat? = nil, preset: ExportPreset, to url: URL,
+        progress: @escaping @MainActor (Double) -> Void = { _ in }
+    ) async throws {
+        let sequence = try await SequenceBuilder.build(project.clips, music: project.music, format: format)
+        if preset == .passthrough {
+            guard sequence.isPassthroughCompatible else { throw ExportError.passthroughNotPossible }
+            guard !project.hasAudioChanges else { throw ExportError.audioNeedsReencoding }
+        }
+        if project.normalization.isEnabled {
+            await analyses.waitUntilAnalyzed(AudioMixBuilder.analyzedURLs(project))
+            try Task.checkCancellation()
         }
         guard let session = AVAssetExportSession(asset: sequence.composition, presetName: preset.avPreset) else {
             throw ExportError.cannotCreateSession
         }
         if preset != .passthrough {
             session.videoComposition = sequence.videoComposition
+            session.audioMix = AudioMixBuilder.build(for: sequence, project: project, analyses: analyses)
         }
         if FileManager.default.fileExists(atPath: url.path) {
             try FileManager.default.removeItem(at: url)

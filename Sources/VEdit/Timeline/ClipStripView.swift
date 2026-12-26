@@ -1,8 +1,8 @@
 import CoreMedia
 import SwiftUI
 
-/// One clip on the timeline track: thumbnails of its used range, its name, a selection border,
-/// and trim handles on both edges.
+/// One clip on the timeline track: thumbnails and audio waveform of its used range, its name,
+/// a selection border, and trim handles on both edges.
 ///
 /// Thumbnails cover the whole source file and are shifted and clipped to the used range, so
 /// trimming only changes what is visible and doesn't regenerate them.
@@ -12,10 +12,19 @@ struct ClipStripView: View {
     let range: CMTimeRange
     let pixelsPerSecond: Double
     let height: CGFloat
+    let waveformHeight: CGFloat
+    let audio: AudioState
     let isSelected: Bool
     let isTrimming: Bool
     var onTrimChanged: (EditorProject.TrimEdge, CGFloat) -> Void = { _, _ in }
     var onTrimEnded: (EditorProject.TrimEdge) -> Void = { _ in }
+
+    /// What the waveform row shows.
+    enum AudioState {
+        case none
+        case analyzing
+        case ready(AudioAnalysis, gainDB: Double?)
+    }
 
     @State private var thumbnails = ThumbnailGenerator()
     @State private var isHovering = false
@@ -32,6 +41,34 @@ struct ClipStripView: View {
             count: count, tileWidth: stride, tileHeight: height,
             rangeStart: 0, rangeDuration: clip.duration.seconds)
 
+        VStack(spacing: 0) {
+            thumbnailRow(count: count, stride: stride, fullWidth: fullWidth, request: request)
+                .frame(width: width, height: height, alignment: .leading)
+                .clipped()
+            waveformRow(width: width)
+                .frame(width: width, height: waveformHeight)
+        }
+        .background(.black)
+        .overlay(alignment: .topLeading) { nameLabel(width: width) }
+        .clipShape(RoundedRectangle(cornerRadius: 4))
+        .overlay {
+            RoundedRectangle(cornerRadius: 4)
+                .strokeBorder(isSelected ? Color.accentColor : Color.white.opacity(0.3),
+                              lineWidth: isSelected ? 3 : 1)
+        }
+        .overlay(alignment: .leading) { if width >= 3 * handleWidth { handle(.start) } }
+        .overlay(alignment: .trailing) { if width >= 3 * handleWidth { handle(.end) } }
+        .onHover { isHovering = $0 }
+        .task(id: request) {
+            // Debounce: resizing and zooming produce many requests in a row.
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled else { return }
+            await thumbnails.generate(request, asset: clip.asset)
+        }
+    }
+
+    private func thumbnailRow(count: Int, stride: Double, fullWidth: Double,
+                              request: ThumbnailGenerator.Request) -> some View {
         HStack(spacing: 0) {
             ForEach(0..<count, id: \.self) { index in
                 Group {
@@ -49,24 +86,30 @@ struct ClipStripView: View {
         }
         .frame(width: fullWidth, height: height, alignment: .leading)
         .offset(x: -range.start.seconds * pixelsPerSecond)
-        .frame(width: width, height: height, alignment: .leading)
-        .clipped()
-        .background(.black)
-        .overlay(alignment: .topLeading) { nameLabel(width: width) }
-        .clipShape(RoundedRectangle(cornerRadius: 4))
-        .overlay {
-            RoundedRectangle(cornerRadius: 4)
-                .strokeBorder(isSelected ? Color.accentColor : Color.white.opacity(0.3),
-                              lineWidth: isSelected ? 3 : 1)
-        }
-        .overlay(alignment: .leading) { if width >= 3 * handleWidth { handle(.start) } }
-        .overlay(alignment: .trailing) { if width >= 3 * handleWidth { handle(.end) } }
-        .onHover { isHovering = $0 }
-        .task(id: request) {
-            // Debounce: resizing and zooming produce many requests in a row.
-            try? await Task.sleep(for: .milliseconds(150))
-            guard !Task.isCancelled else { return }
-            await thumbnails.generate(request, asset: clip.asset)
+    }
+
+    @ViewBuilder
+    private func waveformRow(width: CGFloat) -> some View {
+        ZStack {
+            Color(white: 0.12)
+            switch audio {
+            case .none:
+                if width > 60 { Text("no audio").font(.caption2).foregroundStyle(.secondary) }
+            case .analyzing:
+                if width > 60 { Text("analyzing…").font(.caption2).foregroundStyle(.secondary) }
+            case .ready(let analysis, let gainDB):
+                let duration = range.duration.seconds
+                let start = range.start.seconds
+                let gain = Double(AudioLevels.linear(gainDB))
+                let settings = clip.audio
+                WaveformView(
+                    analysis: analysis, pixelsPerSecond: pixelsPerSecond,
+                    sourceTime: { start + $0 },
+                    level: { gain * AudioLevels.fadeEnvelope(at: $0, duration: duration, settings: settings) })
+                if gainDB == nil, width > 60 {
+                    Image(systemName: "speaker.slash.fill").font(.caption).foregroundStyle(.secondary)
+                }
+            }
         }
     }
 
@@ -105,7 +148,7 @@ struct ClipStripView: View {
                     .foregroundStyle(.black.opacity(0.7))
             }
         }
-        .frame(width: handleWidth, height: height)
+        .frame(width: handleWidth, height: height + waveformHeight)
         .contentShape(Rectangle())
         .pointerStyle(.frameResize(position: edge == .start ? .leading : .trailing))
         .gesture(

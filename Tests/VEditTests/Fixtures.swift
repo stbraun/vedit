@@ -13,8 +13,11 @@ enum Fixtures {
     /// 5 s, 640×480, 25 fps: different format.
     static let sampleSmall = samplesDirectory.appendingPathComponent("sample-small.mov")
 
+    /// 6 s stereo 44.1 kHz AAC music.
+    static let music = samplesDirectory.appendingPathComponent("music.m4a")
+
     static var available: Bool {
-        [sample, sampleB, sampleSmall].allSatisfy { FileManager.default.fileExists(atPath: $0.path) }
+        [sample, sampleB, sampleSmall, music].allSatisfy { FileManager.default.fileExists(atPath: $0.path) }
     }
 
     static func temporaryURL(_ ext: String) -> URL {

@@ -10,12 +10,18 @@ struct JoinedSequence {
     let frameRate: Double
     let duration: CMTime
     /// True when all clips share codec, encoded size and orientation, so the joined video can be
-    /// written without re-encoding (`ExportPreset.passthrough`).
+    /// written without re-encoding (`ExportPreset.passthrough`). Audio changes are checked separately.
     let isPassthroughCompatible: Bool
+    /// Composition track holding the clips' sound, if any clip has audio.
+    let clipAudioTrackID: CMPersistentTrackID?
+    /// Composition track holding the music, and the part of the timeline it covers.
+    let musicTrackID: CMPersistentTrackID?
+    let musicCoverage: CMTimeRange?
 
-    func makePlayerItem() -> AVPlayerItem {
+    func makePlayerItem(audioMix: AVAudioMix?) -> AVPlayerItem {
         let item = AVPlayerItem(asset: composition)
         item.videoComposition = videoComposition
+        item.audioMix = audioMix
         return item
     }
 }
@@ -36,7 +42,7 @@ enum SequenceBuildError: LocalizedError {
 /// size and frame rate). Clips are scaled to fit and letterboxed where aspect ratios differ.
 @MainActor
 enum SequenceBuilder {
-    static func build(_ clips: [Clip], format: OutputFormat? = nil) async throws -> JoinedSequence {
+    static func build(_ clips: [Clip], music: MusicTrack? = nil, format: OutputFormat? = nil) async throws -> JoinedSequence {
         guard !clips.isEmpty else { throw SequenceBuildError.empty }
         let format = format ?? OutputFormat.automatic(for: clips)
 
@@ -72,6 +78,22 @@ enum SequenceBuilder {
             cursor = cursor + range.duration
         }
 
+        // Music: from 0:00, cut at the end of the video, optionally repeated to fill it.
+        var musicTrackID: CMPersistentTrackID?
+        var musicCoverage: CMTimeRange?
+        if let music, let sourceAudio = try await music.asset.loadTracks(withMediaType: .audio).first,
+           let musicTrack = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) {
+            var position = CMTime.zero
+            repeat {
+                let length = min(music.duration, cursor - position)
+                guard length > .zero else { break }
+                try musicTrack.insertTimeRange(CMTimeRange(start: .zero, duration: length), of: sourceAudio, at: position)
+                position = position + length
+            } while music.loops && position < cursor
+            musicTrackID = musicTrack.trackID
+            musicCoverage = CMTimeRange(start: .zero, end: position)
+        }
+
         let videoComposition = AVVideoComposition(configuration: .init(
             frameDuration: Timecode.frameDuration(fps: format.frameRate),
             instructions: instructions.map { AVVideoCompositionInstruction(configuration: $0) },
@@ -84,7 +106,10 @@ enum SequenceBuilder {
             renderSize: renderSize,
             frameRate: format.frameRate,
             duration: cursor,
-            isPassthroughCompatible: isPassthroughCompatible(clips, format: format)
+            isPassthroughCompatible: isPassthroughCompatible(clips, format: format),
+            clipAudioTrackID: audioTrack?.trackID,
+            musicTrackID: musicTrackID,
+            musicCoverage: musicCoverage
         )
     }
 

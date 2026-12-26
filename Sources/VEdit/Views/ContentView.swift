@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 
 struct ContentView: View {
@@ -6,6 +7,8 @@ struct ContentView: View {
     @State private var isDropTargeted = false
     @State private var playbackClipIDs: Set<Clip.ID> = []
     @State private var trimPreview = TrimPreview()
+    @State private var sequence: JoinedSequence?
+    @AppStorage("showInspector") private var showInspector = true
 
     var body: some View {
         @Bindable var project = project
@@ -20,8 +23,8 @@ struct ContentView: View {
                 return true
             } isTargeted: { isDropTargeted = $0 }
             .fileImporter(isPresented: $project.isImporterPresented,
-                          allowedContentTypes: Clip.supportedTypes,
-                          allowsMultipleSelection: true) { result in
+                          allowedContentTypes: project.importMode == .music ? MusicTrack.supportedTypes : Clip.supportedTypes,
+                          allowsMultipleSelection: project.importMode != .music) { result in
                 if case .success(let urls) = result {
                     Task { await project.importPicked(urls: urls) }
                 }
@@ -43,6 +46,10 @@ struct ContentView: View {
             .task(id: project.sequenceKey) {
                 await rebuildPlayback()
             }
+            .task(id: project.audioKey) {
+                // Level changes only swap the audio mix; playback continues.
+                if let sequence { player.setAudioMix(audioMix(for: sequence)) }
+            }
             .navigationTitle(title)
     }
 
@@ -51,17 +58,38 @@ struct ContentView: View {
         if project.isEmpty {
             emptyState
         } else {
-            VStack(spacing: 0) {
-                PlayerView(player: player.player)
-                    .frame(minHeight: 200, maxHeight: .infinity)
-                    .background(.black)
-                    .overlay { trimOverlay }
-                Divider()
-                TransportBar()
-                Divider()
-                TimelineView()
-            }
+            editor
+                .inspector(isPresented: $showInspector) {
+                    AudioInspector()
+                        .inspectorColumnWidth(min: 280, ideal: 320, max: 420)
+                }
+                .toolbar {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button { showInspector.toggle() } label: {
+                            Label("Audio Inspector", systemImage: "slider.horizontal.3")
+                        }
+                        .help("Show or hide the audio inspector (⌥⌘I)")
+                        .keyboardShortcut("i", modifiers: [.command, .option])
+                    }
+                }
         }
+    }
+
+    private var editor: some View {
+        VStack(spacing: 0) {
+            PlayerView(player: player.player)
+                .frame(minHeight: 200, maxHeight: .infinity)
+                .background(.black)
+                .overlay { trimOverlay }
+            Divider()
+            TransportBar()
+            Divider()
+            TimelineView()
+        }
+    }
+
+    private func audioMix(for sequence: JoinedSequence) -> AVAudioMix? {
+        AudioMixBuilder.build(for: sequence, project: project.snapshot, analyses: project.analyses)
     }
 
     private var title: String {
@@ -79,14 +107,16 @@ struct ContentView: View {
         guard !clips.isEmpty else {
             player.unload()
             playbackClipIDs = []
+            sequence = nil
             return
         }
         let ids = Set(clips.map(\.id))
         let keepPosition = !ids.isDisjoint(with: playbackClipIDs)
         do {
-            let sequence = try await SequenceBuilder.build(clips, format: project.outputFormat)
+            let sequence = try await SequenceBuilder.build(clips, music: project.music, format: project.outputFormat)
             guard !Task.isCancelled else { return }
-            player.load(sequence, keepPosition: keepPosition)
+            player.load(sequence, audioMix: audioMix(for: sequence), keepPosition: keepPosition)
+            self.sequence = sequence
             playbackClipIDs = ids
             if let time = project.pendingPlayhead {
                 project.pendingPlayhead = nil

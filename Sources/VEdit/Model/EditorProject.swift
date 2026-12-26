@@ -28,11 +28,25 @@ final class EditorProject {
         var clipIDs: [Clip.ID] = []
         var ranges: [CMTimeRange] = []
         var format: OutputFormat?
+        var musicID: MusicTrack.ID?
+        var musicLoops = false
     }
 
-    enum ImportMode { case replace, append }
+    /// Changes whenever the audio levels change; only the audio mix is rebuilt when it does.
+    struct AudioKey: Equatable {
+        var clips: [AudioSettings] = []
+        var ranges: [CMTimeRange] = []
+        var music: AudioSettings?
+        var normalization = Normalization()
+        var analysisRevision = 0
+    }
+
+    enum ImportMode { case replace, append, music }
 
     private(set) var clips: [Clip] = []
+    private(set) var music: MusicTrack?
+    private(set) var normalization = Normalization()
+    let analyses = AudioAnalysisStore()
     var selectedClipID: Clip.ID?
     private(set) var isLoading = false
     var errorMessage: String?
@@ -72,7 +86,23 @@ final class EditorProject {
 
     var sequenceKey: SequenceKey {
         SequenceKey(clipIDs: clips.map(\.id), ranges: clips.map(\.sourceRange),
-                    format: clips.isEmpty ? nil : outputFormat)
+                    format: clips.isEmpty ? nil : outputFormat,
+                    musicID: music?.id, musicLoops: music?.loops ?? false)
+    }
+
+    var audioKey: AudioKey {
+        AudioKey(clips: clips.map(\.audio), ranges: clips.map(\.sourceRange), music: music?.audio,
+                 normalization: normalization, analysisRevision: analyses.revision)
+    }
+
+    /// Whether any audio differs from the sources, which rules out a lossless export.
+    var hasAudioChanges: Bool {
+        music != nil || normalization.isEnabled || clips.contains { !$0.audio.isNeutral }
+    }
+
+    /// Everything export needs, captured at one moment.
+    var snapshot: ProjectSnapshot {
+        ProjectSnapshot(clips: clips, music: music, normalization: normalization)
     }
 
     /// The segment playing at `time` on the joined timeline.
@@ -94,7 +124,11 @@ final class EditorProject {
     }
 
     func importPicked(urls: [URL]) async {
-        await load(urls, mode: importMode)
+        if importMode == .music {
+            if let url = urls.first { await setMusic(url: url) }
+        } else {
+            await load(urls, mode: importMode)
+        }
     }
 
     /// Starts a new project from `urls`.
@@ -131,12 +165,15 @@ final class EditorProject {
         if !loaded.isEmpty {
             recordUndo(mode == .replace ? "Open" : "Add Clips")
             switch mode {
-            case .replace:
+            case .replace, .music:
                 clips = loaded
+                music = nil
+                normalization = Normalization()
                 outputSize = nil
                 outputFrameRate = nil
             case .append: clips.append(contentsOf: loaded)
             }
+            for clip in loaded where clip.hasAudio { analyses.request(clip.url) }
             selectedClipID = loaded.first?.id
         }
         errorMessage = failures.isEmpty ? nil : failures.joined(separator: "\n")
@@ -210,11 +247,74 @@ final class EditorProject {
         trim(id, to: clip.fullRange)
     }
 
+    // MARK: Audio
+
+    /// Changes a clip's audio settings. Pass `undoName` for a discrete change; for continuous
+    /// changes (slider drags) call `registerUndo(_:)` once at the start and pass `nil`.
+    func updateAudio(of id: Clip.ID, undoName: String?, _ change: (inout AudioSettings) -> Void) {
+        guard let index = clips.firstIndex(where: { $0.id == id }) else { return }
+        var settings = clips[index].audio
+        change(&settings)
+        guard settings != clips[index].audio else { return }
+        if let undoName { recordUndo(undoName) }
+        clips[index].audio = settings
+    }
+
+    func setMusic(url: URL) async {
+        isLoading = true
+        defer { isLoading = false }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let track = try await MusicTrack.load(from: url)
+            recordUndo(music == nil ? "Add Music" : "Replace Music")
+            music = track
+            analyses.request(url)
+        } catch {
+            errorMessage = "“\(url.lastPathComponent)”: \(error.localizedDescription)"
+        }
+    }
+
+    func removeMusic() {
+        guard music != nil else { return }
+        recordUndo("Remove Music")
+        music = nil
+    }
+
+    /// Changes the music track's settings; undo works as for `updateAudio(of:undoName:_:)`.
+    func updateMusic(undoName: String?, _ change: (inout MusicTrack) -> Void) {
+        guard var track = music else { return }
+        change(&track)
+        guard track.audio != music?.audio || track.loops != music?.loops else { return }
+        if let undoName { recordUndo(undoName) }
+        music = track
+    }
+
+    func setNormalization(_ value: Normalization) {
+        guard value != normalization else { return }
+        recordUndo("Normalization")
+        normalization = value
+    }
+
+    /// Normalization gain (dB) currently applied to a clip; 0 while its audio is being analyzed.
+    func normalizationGainDB(for clip: Clip) -> Double {
+        AudioLevels.normalizationGainDB(analyses.analysis(for: clip.url), range: clip.sourceRange,
+                                        normalization: normalization)
+    }
+
+    func normalizationGainDB(for music: MusicTrack) -> Double {
+        AudioLevels.normalizationGainDB(analyses.analysis(for: music.url),
+                                        range: CMTimeRange(start: .zero, duration: music.duration),
+                                        normalization: normalization)
+    }
+
     // MARK: Undo
 
     private struct Snapshot {
         let clips: [Clip]
         let selectedClipID: Clip.ID?
+        let music: MusicTrack?
+        let normalization: Normalization
     }
 
     private var undoStack: [(name: String, snapshot: Snapshot)] = []
@@ -238,7 +338,14 @@ final class EditorProject {
         restore(entry.snapshot)
     }
 
-    private var currentSnapshot: Snapshot { Snapshot(clips: clips, selectedClipID: selectedClipID) }
+    private var currentSnapshot: Snapshot {
+        Snapshot(clips: clips, selectedClipID: selectedClipID, music: music, normalization: normalization)
+    }
+
+    /// Records the current state for undo, e.g. when a slider drag begins.
+    func registerUndo(_ name: String) {
+        recordUndo(name)
+    }
 
     private func recordUndo(_ name: String) {
         undoStack.append((name, currentSnapshot))
@@ -249,5 +356,18 @@ final class EditorProject {
     private func restore(_ snapshot: Snapshot) {
         clips = snapshot.clips
         selectedClipID = snapshot.selectedClipID
+        music = snapshot.music
+        normalization = snapshot.normalization
+    }
+}
+
+/// The parts of a project that define the joined result.
+struct ProjectSnapshot {
+    var clips: [Clip]
+    var music: MusicTrack?
+    var normalization = Normalization()
+
+    var hasAudioChanges: Bool {
+        music != nil || normalization.isEnabled || clips.contains { !$0.audio.isNeutral }
     }
 }

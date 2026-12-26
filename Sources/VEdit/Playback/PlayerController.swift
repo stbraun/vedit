@@ -54,9 +54,14 @@ final class PlayerController {
         }
     }
 
-    func load(_ sequence: JoinedSequence, keepPosition: Bool) {
-        load(sequence.makePlayerItem(), duration: sequence.duration, frameRate: sequence.frameRate,
-             keepPosition: keepPosition)
+    func load(_ sequence: JoinedSequence, audioMix: AVAudioMix?, keepPosition: Bool) {
+        load(sequence.makePlayerItem(audioMix: audioMix), duration: sequence.duration,
+             frameRate: sequence.frameRate, keepPosition: keepPosition)
+    }
+
+    /// Applies new audio levels to the current item without interrupting playback.
+    func setAudioMix(_ audioMix: AVAudioMix?) {
+        player.currentItem?.audioMix = audioMix
     }
 
     func unload() {

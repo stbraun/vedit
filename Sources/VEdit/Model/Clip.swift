@@ -35,6 +35,7 @@ struct Clip: Identifiable {
     let frameRate: Double
     let hasAudio: Bool
     var sourceRange: CMTimeRange
+    var audio = AudioSettings()
 
     var name: String { url.lastPathComponent }
     /// Duration of the used part of the source.
