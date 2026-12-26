@@ -20,6 +20,7 @@ final class EditorProject {
     struct SequenceKey: Equatable {
         var clipIDs: [Clip.ID] = []
         var ranges: [CMTimeRange] = []
+        var format: OutputFormat?
     }
 
     enum ImportMode { case replace, append }
@@ -32,6 +33,16 @@ final class EditorProject {
     /// Whether files picked in the importer replace or extend the project.
     private(set) var importMode: ImportMode = .replace
     var isExportPresented = false
+
+    /// Chosen output size; `nil` follows the largest clip.
+    var outputSize: OutputSize?
+    /// Chosen output frame rate; `nil` follows the largest clip.
+    var outputFrameRate: Double?
+
+    /// The format preview and export render at.
+    var outputFormat: OutputFormat {
+        OutputFormat.resolve(for: clips, size: outputSize, frameRate: outputFrameRate)
+    }
 
     var selectedClip: Clip? { clips.first { $0.id == selectedClipID } }
     var selectedIndex: Int? { clips.firstIndex { $0.id == selectedClipID } }
@@ -50,7 +61,8 @@ final class EditorProject {
     }
 
     var sequenceKey: SequenceKey {
-        SequenceKey(clipIDs: clips.map(\.id), ranges: clips.map(\.sourceRange))
+        SequenceKey(clipIDs: clips.map(\.id), ranges: clips.map(\.sourceRange),
+                    format: clips.isEmpty ? nil : outputFormat)
     }
 
     /// The segment playing at `time` on the joined timeline.
@@ -108,7 +120,10 @@ final class EditorProject {
 
         if !loaded.isEmpty {
             switch mode {
-            case .replace: clips = loaded
+            case .replace:
+                clips = loaded
+                outputSize = nil
+                outputFrameRate = nil
             case .append: clips.append(contentsOf: loaded)
             }
             selectedClipID = loaded.first?.id

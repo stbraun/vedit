@@ -1,33 +1,81 @@
 import AppKit
 import SwiftUI
 
-/// Joins all clips and writes them to one .mov file.
+/// Asks for the target format, then joins all clips and writes them to one .mov file.
 struct ExportSheet: View {
     @Environment(EditorProject.self) private var project
     @Environment(\.dismiss) private var dismiss
     @State private var exporter = Exporter()
     @State private var preset: ExportPreset = .h264
 
-    private var canPassthrough: Bool { SequenceBuilder.isPassthroughCompatible(project.clips) }
+    private var format: OutputFormat { project.outputFormat }
+    private var automatic: OutputFormat { OutputFormat.automatic(for: project.clips) }
+    private var clipsMatch: Bool {
+        SequenceBuilder.isPassthroughCompatible(project.clips, format: automatic)
+    }
+    private var canPassthrough: Bool {
+        SequenceBuilder.isPassthroughCompatible(project.clips, format: format)
+    }
 
     var body: some View {
+        @Bindable var project = project
+
         VStack(alignment: .leading, spacing: 16) {
             Text("Export Joined Video")
                 .font(.title2.weight(.semibold))
 
-            summary
-
-            Picker("Format:", selection: $preset) {
-                ForEach(ExportPreset.allCases) { preset in
-                    Text(preset.title)
-                        .tag(preset)
-                        .selectionDisabled(preset == .passthrough && !canPassthrough)
+            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
+                GridRow {
+                    Text("Clips:").foregroundStyle(.secondary).gridColumnAlignment(.trailing)
+                    Text(project.clips.map(\.name).joined(separator: ", "))
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                }
+                GridRow {
+                    Text("Duration:").foregroundStyle(.secondary)
+                    Text(Timecode.string(for: project.totalDuration, fps: format.frameRate))
+                        .monospacedDigit()
+                }
+                GridRow {
+                    Text("Size:").foregroundStyle(.secondary)
+                    Picker("Size", selection: $project.outputSize) {
+                        Text("Automatic – \(automatic.size.label) (largest clip)").tag(OutputSize?.none)
+                        Divider()
+                        ForEach(OutputFormat.sizeOptions(for: project.clips)) { option in
+                            Text(option.label).tag(Optional(option.size))
+                        }
+                    }
+                    .labelsHidden()
+                }
+                GridRow {
+                    Text("Frame rate:").foregroundStyle(.secondary)
+                    Picker("Frame rate", selection: $project.outputFrameRate) {
+                        Text("Automatic – \(OutputFormat.frameRateLabel(automatic.frameRate)) fps (largest clip)")
+                            .tag(Double?.none)
+                        Divider()
+                        ForEach(OutputFormat.frameRateOptions(for: project.clips)) { option in
+                            Text(option.label).tag(Optional(option.frameRate))
+                        }
+                    }
+                    .labelsHidden()
+                }
+                GridRow(alignment: .top) {
+                    Text("Encoding:").foregroundStyle(.secondary)
+                    Picker("Encoding", selection: $preset) {
+                        ForEach(ExportPreset.allCases) { preset in
+                            Text(preset.title)
+                                .tag(preset)
+                                .selectionDisabled(preset == .passthrough && !canPassthrough)
+                        }
+                    }
+                    .pickerStyle(.radioGroup)
+                    .labelsHidden()
                 }
             }
-            .pickerStyle(.radioGroup)
+            .font(.callout)
             .disabled(exporter.isExporting)
 
-            Text(formatNote)
+            Text(encodingNote)
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -48,44 +96,24 @@ struct ExportSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 480)
+        .frame(width: 520)
         .interactiveDismissDisabled(exporter.isExporting)
         .onAppear { preset = canPassthrough ? .passthrough : .h264 }
-    }
-
-    private var summary: some View {
-        let first = project.clips.first
-        return Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 4) {
-            GridRow {
-                Text("Clips:").foregroundStyle(.secondary)
-                Text(project.clips.map(\.name).joined(separator: ", "))
-                    .lineLimit(2)
-                    .truncationMode(.middle)
-            }
-            GridRow {
-                Text("Duration:").foregroundStyle(.secondary)
-                Text(Timecode.string(for: project.totalDuration, fps: first?.frameRate ?? 30))
-                    .monospacedDigit()
-            }
-            if let first {
-                GridRow {
-                    Text("Output:").foregroundStyle(.secondary)
-                    let size = SequenceBuilder.outputSize(for: project.clips)
-                    Text("\(Int(size.width))×\(Int(size.height)) (largest clip), \(String(format: "%g", first.frameRate)) fps (first clip)")
-                }
-            }
+        .onChange(of: canPassthrough) { _, possible in
+            if !possible, preset == .passthrough { preset = .h264 }
         }
-        .font(.callout)
     }
 
-    private var formatNote: String {
+    private var encodingNote: String {
         if canPassthrough {
             return preset == .passthrough
-                ? "All clips share the same format, so they are joined without re-encoding: fast and lossless."
+                ? "All clips match the output format, so they are joined without re-encoding: fast and lossless."
                 : "Clips are re-encoded. Choose original quality for a faster, lossless export."
         }
-        return "The clips differ in codec, size or orientation, so they are re-encoded. "
-            + "Clips with a different aspect ratio are letterboxed."
+        let reason = clipsMatch
+            ? "The output format differs from the clips, so they are re-encoded."
+            : "The clips differ in codec, size, orientation or frame rate, so they are re-encoded."
+        return reason + " Clips with a different aspect ratio are letterboxed."
     }
 
     private var isFinished: Bool {
@@ -99,7 +127,7 @@ struct ExportSheet: View {
             EmptyView()
         case .exporting(let progress):
             ProgressView(value: progress) {
-                Text("Exporting… \(Int(progress * 100))%")
+                Text("Exporting \(format.label)… \(Int(progress * 100))%")
             }
         case .finished(let url):
             HStack {
@@ -125,6 +153,6 @@ struct ExportSheet: View {
         panel.nameFieldStringValue = "Joined.mov"
         panel.directoryURL = project.clips.first?.url.deletingLastPathComponent()
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        exporter.start(clips: project.clips, preset: preset, to: url)
+        exporter.start(clips: project.clips, format: format, preset: preset, to: url)
     }
 }

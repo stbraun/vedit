@@ -32,12 +32,13 @@ enum SequenceBuildError: LocalizedError {
     }
 }
 
-/// Joins clips end to end in project order. The largest clip defines the output size (smaller clips
-/// are scaled up to fit); the first clip defines the frame rate.
+/// Joins clips end to end in project order, rendered at `format` (by default the largest clip's
+/// size and frame rate). Clips are scaled to fit and letterboxed where aspect ratios differ.
 @MainActor
 enum SequenceBuilder {
-    static func build(_ clips: [Clip]) async throws -> JoinedSequence {
-        guard let first = clips.first else { throw SequenceBuildError.empty }
+    static func build(_ clips: [Clip], format: OutputFormat? = nil) async throws -> JoinedSequence {
+        guard !clips.isEmpty else { throw SequenceBuildError.empty }
+        let format = format ?? OutputFormat.automatic(for: clips)
 
         let composition = AVMutableComposition()
         guard let videoTrack = composition.addMutableTrack(
@@ -47,7 +48,7 @@ enum SequenceBuilder {
             ? composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
             : nil
 
-        let renderSize = outputSize(for: clips)
+        let renderSize = format.size.cgSize
         var instructions: [AVVideoCompositionInstruction.Configuration] = []
         var cursor = CMTime.zero
 
@@ -72,7 +73,7 @@ enum SequenceBuilder {
         }
 
         let videoComposition = AVVideoComposition(configuration: .init(
-            frameDuration: Timecode.frameDuration(fps: first.frameRate),
+            frameDuration: Timecode.frameDuration(fps: format.frameRate),
             instructions: instructions.map { AVVideoCompositionInstruction(configuration: $0) },
             renderSize: renderSize
         ))
@@ -81,28 +82,24 @@ enum SequenceBuilder {
             composition: composition,
             videoComposition: videoComposition,
             renderSize: renderSize,
-            frameRate: first.frameRate,
+            frameRate: format.frameRate,
             duration: cursor,
-            isPassthroughCompatible: isPassthroughCompatible(clips)
+            isPassthroughCompatible: isPassthroughCompatible(clips, format: format)
         )
     }
 
-    /// Display size of the largest clip by pixel area (the earliest one on a tie), rounded to even
-    /// dimensions as encoders require.
-    static func outputSize(for clips: [Clip]) -> CGSize {
-        let largest = clips.reduce(CGSize.zero) { best, clip in
-            clip.naturalSize.width * clip.naturalSize.height > best.width * best.height ? clip.naturalSize : best
-        }
-        return evenSize(largest)
-    }
-
-    /// Clips can be joined without re-encoding when codec, encoded size and orientation all match.
-    static func isPassthroughCompatible(_ clips: [Clip]) -> Bool {
-        guard let first = clips.first else { return false }
+    /// Clips can be joined without re-encoding when codec, encoded size, orientation and frame rate
+    /// all match, and `format` asks for exactly that size and frame rate.
+    static func isPassthroughCompatible(_ clips: [Clip], format: OutputFormat) -> Bool {
+        guard let first = clips.first,
+              OutputSize(first.naturalSize) == format.size,
+              OutputFormat.normalized(first.frameRate) == OutputFormat.normalized(format.frameRate)
+        else { return false }
         return clips.allSatisfy {
             $0.videoCodec == first.videoCodec
                 && $0.trackSize == first.trackSize
                 && $0.preferredTransform == first.preferredTransform
+                && OutputFormat.normalized($0.frameRate) == OutputFormat.normalized(first.frameRate)
         }
     }
 
@@ -118,10 +115,5 @@ enum SequenceBuilder {
         return normalized
             .concatenating(CGAffineTransform(scaleX: scale, y: scale))
             .concatenating(CGAffineTransform(translationX: offsetX, y: offsetY))
-    }
-
-    /// Encoders require even dimensions.
-    private static func evenSize(_ size: CGSize) -> CGSize {
-        CGSize(width: (size.width / 2).rounded() * 2, height: (size.height / 2).rounded() * 2)
     }
 }

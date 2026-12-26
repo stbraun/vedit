@@ -32,7 +32,8 @@ enum ExportError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .cannotCreateSession: "The export could not be started with the chosen format."
-        case .passthroughNotPossible: "The clips differ in format, so they must be re-encoded."
+        case .passthroughNotPossible:
+            "The clips differ from each other or from the chosen output format, so they must be re-encoded."
         }
     }
 }
@@ -56,12 +57,12 @@ final class Exporter {
         if case .exporting = state { true } else { false }
     }
 
-    func start(clips: [Clip], preset: ExportPreset, to url: URL) {
+    func start(clips: [Clip], format: OutputFormat, preset: ExportPreset, to url: URL) {
         task?.cancel()
         state = .exporting(progress: 0)
         task = Task {
             do {
-                try await Self.export(clips: clips, preset: preset, to: url) { [weak self] progress in
+                try await Self.export(clips: clips, format: format, preset: preset, to: url) { [weak self] progress in
                     self?.state = .exporting(progress: progress)
                 }
                 state = .finished(url)
@@ -85,12 +86,13 @@ final class Exporter {
         state = .idle
     }
 
-    /// Joins `clips` and writes them to `url` (replacing any existing file).
+    /// Joins `clips` at `format` (default: the largest clip's) and writes them to `url`,
+    /// replacing any existing file.
     static func export(
-        clips: [Clip], preset: ExportPreset, to url: URL,
+        clips: [Clip], format: OutputFormat? = nil, preset: ExportPreset, to url: URL,
         progress: @escaping @MainActor (Double) -> Void = { _ in }
     ) async throws {
-        let sequence = try await SequenceBuilder.build(clips)
+        let sequence = try await SequenceBuilder.build(clips, format: format)
         if preset == .passthrough, !sequence.isPassthroughCompatible {
             throw ExportError.passthroughNotPossible
         }

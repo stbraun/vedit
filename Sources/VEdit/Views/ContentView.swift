@@ -81,7 +81,7 @@ struct ContentView: View {
         let ids = Set(clips.map(\.id))
         let keepPosition = !ids.isDisjoint(with: playbackClipIDs)
         do {
-            let sequence = try await SequenceBuilder.build(clips)
+            let sequence = try await SequenceBuilder.build(clips, format: project.outputFormat)
             guard !Task.isCancelled else { return }
             player.load(sequence, keepPosition: keepPosition)
             playbackClipIDs = ids

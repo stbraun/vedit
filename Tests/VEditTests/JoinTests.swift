@@ -27,10 +27,27 @@ struct JoinTests {
         #expect(!sequence.isPassthroughCompatible)
     }
 
-    @Test func largestClipDefinesOutputSizeRegardlessOfOrder() async throws {
+    @Test func largestClipDefinesDefaultFormatRegardlessOfOrder() async throws {
         let sequence = try await SequenceBuilder.build(try await clips(Fixtures.sampleSmall, Fixtures.sampleB))
         #expect(sequence.renderSize == CGSize(width: 1280, height: 720))
-        #expect(abs(sequence.frameRate - 25) < 0.01, "frame rate still comes from the first clip")
+        #expect(abs(sequence.frameRate - 30) < 0.01)
+    }
+
+    @Test func explicitFormatIsUsed() async throws {
+        let format = OutputFormat(size: OutputSize(width: 1920, height: 1080), frameRate: 25)
+        let sequence = try await SequenceBuilder.build(try await clips(Fixtures.sample, Fixtures.sampleB), format: format)
+        #expect(sequence.renderSize == CGSize(width: 1920, height: 1080))
+        #expect(sequence.videoComposition.frameDuration == CMTime(value: 1, timescale: 25))
+        #expect(!sequence.isPassthroughCompatible, "matching clips can't pass through at a different size")
+    }
+
+    @Test func passthroughOnlyWhenFormatMatchesClips() async throws {
+        let same = try await clips(Fixtures.sample, Fixtures.sampleB)
+        let matching = OutputFormat(size: OutputSize(width: 1280, height: 720), frameRate: 30)
+        #expect(SequenceBuilder.isPassthroughCompatible(same, format: matching))
+        #expect(!SequenceBuilder.isPassthroughCompatible(same, format: OutputFormat(size: matching.size, frameRate: 60)))
+        #expect(!SequenceBuilder.isPassthroughCompatible(
+            same, format: OutputFormat(size: OutputSize(width: 1920, height: 1080), frameRate: 30)))
     }
 
     @Test func smallerClipIsScaledUpToFit() async throws {
@@ -86,8 +103,22 @@ struct JoinTests {
         let result = try await Clip.load(from: output)
         #expect(abs(result.duration.seconds - 9) < 0.1)
         #expect(result.naturalSize == CGSize(width: 1280, height: 720), "small first clip doesn't shrink the output")
-        #expect(abs(result.frameRate - 25) < 0.5)
+        #expect(abs(result.frameRate - 30) < 0.5)
         #expect(reported.last == 1)
+    }
+
+    @Test func exportsAtChosenFormat() async throws {
+        let output = Fixtures.temporaryURL("mov")
+        defer { try? FileManager.default.removeItem(at: output) }
+        let format = OutputFormat(size: OutputSize(width: 854, height: 480), frameRate: 25)
+
+        try await Exporter.export(
+            clips: try await clips(Fixtures.sampleB, Fixtures.sampleSmall), format: format, preset: .h264, to: output)
+
+        let result = try await Clip.load(from: output)
+        #expect(result.naturalSize == CGSize(width: 854, height: 480))
+        #expect(abs(result.frameRate - 25) < 0.5)
+        #expect(abs(result.duration.seconds - 9) < 0.1)
     }
 
     @Test func passthroughRefusedForMixedFormats() async throws {

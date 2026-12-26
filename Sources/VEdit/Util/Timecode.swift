@@ -35,8 +35,16 @@ enum Timecode {
         return label
     }
 
+    /// Exact duration of one frame; NTSC rates (23.976, 29.97, 59.94) use their 1001-based form.
     static func frameDuration(fps: Double) -> CMTime {
         let rate = fps > 0 ? fps : 30
+        let ntscBase = (rate * 1.001).rounded()
+        if rate != rate.rounded(), abs(rate * 1.001 - ntscBase) < 0.01 {
+            return CMTime(value: 1001, timescale: CMTimeScale(ntscBase * 1000))
+        }
+        if rate == rate.rounded() {
+            return CMTime(value: 1, timescale: CMTimeScale(rate))
+        }
         return Self.time(seconds: 1 / rate)
     }
 
