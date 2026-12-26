@@ -203,9 +203,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             Self.routeToTextField(event) ? nil : event
         }
-        // Don't let AppKit treat command-line arguments as "open document" requests: SwiftUI then
-        // skips creating the main window. Arguments are handled below instead.
-        UserDefaults.standard.set(false, forKey: "NSTreatUnknownArgumentsAsOpen")
+        Self.registerLaunchDefaults()
         // Needed when launched as a bare executable (`swift run`) rather than from an .app bundle.
         // Must happen before launch completes, or SwiftUI doesn't create the initial window.
         NSApp.setActivationPolicy(.regular)
@@ -221,6 +219,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else if !urls.isEmpty {
             Task { await project.open(urls: urls) }
         }
+    }
+
+    static let treatArgumentsAsOpenKey = "NSTreatUnknownArgumentsAsOpen"
+
+    /// Don't let AppKit treat command-line arguments as "open document" requests: SwiftUI then
+    /// skips creating the main window. Arguments are handled in `applicationDidFinishLaunching`.
+    ///
+    /// Registered in memory, as the string AppKit expects, never stored: system view services
+    /// working for the app (the green button's window menu) read the app's stored defaults, and
+    /// a stored Bool made them crash, so the menu hung and never appeared. Versions up to 0.1.0
+    /// stored it; that copy is removed here.
+    static func registerLaunchDefaults(_ defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: treatArgumentsAsOpenKey)
+        defaults.register(defaults: [treatArgumentsAsOpenKey: "NO"])
     }
 
     /// Several menu shortcuts have no ⌘ or ⌃ (Space, arrows, Home/End, Delete, I/O, ⌥-letters).

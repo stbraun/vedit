@@ -66,7 +66,11 @@ Conventions
   text field by `AppDelegate.routeToTextField`. Keep that working when adding
   such shortcuts.
 - Unbundled launch (`swift run`): the activation policy is set in
-  `applicationWillFinishLaunching`, and `NSTreatUnknownArgumentsAsOpen` is false.
+  `applicationWillFinishLaunching`, and `NSTreatUnknownArgumentsAsOpen` is
+  registered as "NO" (`registerLaunchDefaults`). Never *store* AppKit
+  defaults with `set`: system view services read the app's stored defaults.
+  A stored Bool crashed the one that draws the green button's window menu, so
+  holding the button hung.
   Command-line files are opened in `applicationDidFinishLaunching`, Finder opens
   through `.onOpenURL`.
 - When menus, shortcuts or features change, update `Help/HelpContent.swift` and

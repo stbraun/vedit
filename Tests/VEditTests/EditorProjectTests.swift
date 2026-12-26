@@ -125,4 +125,19 @@ struct ClipLoadingErrorTests {
         let urls = AppDelegate.fileArguments(["-NSDocumentRevisionsDebugMode", "YES", "/tmp/a.mov", "/tmp/b.mov"])
         #expect(urls.map(\.path) == ["/tmp/a.mov", "/tmp/b.mov"])
     }
+
+    /// A stored Bool for this key made the green button's window menu hang (its view service
+    /// reads the app's stored defaults and crashed on it).
+    @Test @MainActor func launchDefaultsAreRegisteredNotStored() throws {
+        let suite = "vedit.tests.launch-defaults.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(false, forKey: AppDelegate.treatArgumentsAsOpenKey)  // what 0.1.0 stored
+
+        AppDelegate.registerLaunchDefaults(defaults)
+
+        #expect(defaults.persistentDomain(forName: suite)?[AppDelegate.treatArgumentsAsOpenKey] == nil)
+        #expect(defaults.object(forKey: AppDelegate.treatArgumentsAsOpenKey) as? String == "NO")
+        #expect(defaults.bool(forKey: AppDelegate.treatArgumentsAsOpenKey) == false)
+    }
 }
