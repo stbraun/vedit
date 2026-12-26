@@ -3,3 +3,6 @@ build/
 Samples/
 .swiftpm/
 .DS_Store
+dist/
+.vscode/
+.claude/settings.local.json

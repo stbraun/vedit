@@ -1,0 +1,7 @@
+// Version of VEdit: the single source of truth.
+// Packaging (scripts/build_app.sh) writes it into Info.plist.
+// Change it with `make bump` (PART=major|minor|patch, or VERSION=x.y.z);
+// every bump also raises the build number.
+
+MARKETING_VERSION = 0.1.0
+CURRENT_PROJECT_VERSION = 1

@@ -1,0 +1,253 @@
+// Text of the Help window (Help > VEdit Help, ⌘?). Inline Markdown per paragraph.
+// Keep it in step with the app: menus in VEditApp.swift, the inspectors in Views/,
+// the timeline's context menus in TimelineView.swift.
+
+import Foundation
+
+enum HelpTopic: String, CaseIterable, Identifiable, Hashable {
+    case gettingStarted, timeline, editing, video, audio, titlesAndOverlays, projects, exporting,
+         shortcuts, troubleshooting
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .gettingStarted: "Getting Started"
+        case .timeline: "The Timeline"
+        case .editing: "Trimming, Splitting and Arranging"
+        case .video: "Picture: Colour, Crop, Speed, Transitions"
+        case .audio: "Sound and Music"
+        case .titlesAndOverlays: "Titles and Overlays"
+        case .projects: "Saving Projects"
+        case .exporting: "Exporting"
+        case .shortcuts: "Keyboard Shortcuts"
+        case .troubleshooting: "Troubleshooting"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .gettingStarted: "star"
+        case .timeline: "film.stack"
+        case .editing: "scissors"
+        case .video: "camera.filters"
+        case .audio: "speaker.wave.2"
+        case .titlesAndOverlays: "textformat"
+        case .projects: "doc"
+        case .exporting: "square.and.arrow.up"
+        case .shortcuts: "keyboard"
+        case .troubleshooting: "wrench.and.screwdriver"
+        }
+    }
+
+    /// True when `query` is empty or occurs in the title or text (case and diacritics ignored).
+    func matches(_ query: String) -> Bool {
+        let query = query.trimmingCharacters(in: .whitespaces)
+        guard !query.isEmpty else { return true }
+        let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
+        if title.range(of: query, options: options) != nil { return true }
+        if self == .shortcuts, HelpContent.shortcuts.contains(where: { group in
+            group.entries.contains { $0.action.range(of: query, options: options) != nil }
+        }) { return true }
+        return sections.contains { section in
+            (section.heading?.range(of: query, options: options) != nil)
+                || section.paragraphs.contains { $0.range(of: query, options: options) != nil }
+        }
+    }
+
+    var sections: [HelpSection] {
+        switch self {
+        case .gettingStarted: [
+            HelpSection(nil, [
+                "VEdit is a video editor that runs entirely on your Mac. It joins movies and still pictures into one video, trims and splits them, corrects colour and sound, and adds titles, overlays and background music. Nothing is uploaded anywhere.",
+                "VEdit never changes your files. Every edit is a setting in the project; a new movie file is only written when you export.",
+            ]),
+            HelpSection("First steps", [
+                "1. Choose **File › Open…** (⌘O), or drop movies or pictures on the window. Several files are joined in the order you choose them.",
+                "2. Press **Space** to play. Click or drag in the timeline to move the playhead.",
+                "3. Add more clips with **File › Add Clips…** (⌘I) or the **+** button above the timeline.",
+                "4. Drag the handles at the ends of a clip to trim it. Select a clip and open the inspector (⌥⌘I) for picture and sound settings.",
+                "5. Choose **File › Export…** (⌘E) to write the finished video.",
+            ]),
+            HelpSection("Supported files", [
+                "Movies: QuickTime (.mov) and MPEG-4 (.mp4, .m4v). Pictures: JPEG, PNG, HEIC, TIFF and the other image types macOS reads. A picture becomes a clip of 5 seconds; trim it to make it longer or shorter.",
+                "Background music: any audio file macOS plays (.m4a, .mp3, .wav, .aiff, …), or the sound of a movie.",
+                "Colour looks: 3D lookup tables in the .cube format.",
+            ]),
+        ]
+        case .timeline: [
+            HelpSection(nil, [
+                "The timeline shows the joined video from left to right, with a time ruler, the clips with thumbnails and waveforms, and rows for titles, overlays and background music.",
+                "Click or drag anywhere in the timeline to move the playhead; the preview follows. The slider above it zooms; **Fit** shows the whole video.",
+                "Click a clip to select it: the inspector then shows its settings. Right-click a clip, title or overlay for a menu of what you can do with it.",
+            ]),
+            HelpSection("Output size", [
+                "The video is as large as the largest clip, at its frame rate. Other clips are fitted into that frame (or fill it, cropping the edges; see **Framing** in the Video inspector). Change size and frame rate in the Export sheet.",
+            ]),
+        ]
+        case .editing: [
+            HelpSection("Trimming", [
+                "Drag the handle at the start or end of a clip to cut off its beginning or end. While you drag, the preview shows the frame at the new edge.",
+                "**Clip › Trim Start to Playhead** (⌥I) and **Trim End to Playhead** (⌥O) cut the clip under the playhead exactly there. **Reset Trim** brings the whole clip back.",
+            ]),
+            HelpSection("Splitting and duplicating", [
+                "**Clip › Split at Playhead** (⌘B) cuts the clip under the playhead into two clips that keep its settings.",
+                "**Duplicate** (⌘D) puts a copy of the selected clip right after it.",
+            ]),
+            HelpSection("Marking and ripple delete", [
+                "Press **I** for Mark In and **O** for Mark Out at the playhead. The marked range is highlighted in the timeline and its length is shown above it.",
+                "**Ripple Delete Marked Range** (⇧⌫) removes the marked part, even across several clips, and closes the gap. Titles and overlays after it move along. **Clear Marks** (⌥X) removes the marks.",
+            ]),
+            HelpSection("Arranging", [
+                "**Move Left** (⌥⌘←) and **Move Right** (⌥⌘→) change the order of the selected clip. **Delete** (⌫) removes it from the timeline.",
+                "Every change can be undone with ⌘Z and redone with ⇧⌘Z.",
+            ]),
+        ]
+        case .video: [
+            HelpSection(nil, [
+                "Select a clip and open the **Video** tab of the inspector (⌥⌘I). Every setting applies to the selected clip only.",
+            ]),
+            HelpSection("Speed and transitions", [
+                "**Speed** plays the clip from a quarter of normal speed up to four times as fast; its sound follows.",
+                "**Transition to next** blends the clip into the following one: **Cross Dissolve** or **Dip to Black**, with its duration. The two clips overlap for that time, so the video gets shorter.",
+            ]),
+            HelpSection("Crop and orientation", [
+                "Crop each edge, rotate in steps of 90°, and flip horizontally or vertically. **Framing** decides whether a clip of another shape is fitted into the frame with black bars (**Fit**) or fills it (**Fill**).",
+            ]),
+            HelpSection("Colour", [
+                "**Color Correction** sets exposure, contrast, saturation, temperature and tint. **Look** applies a preset (Black & White, Sepia, Vivid, …) or a .cube lookup table you load. **Fade** fades the picture in from and out to black.",
+                "**Reset All Picture Settings** returns the clip to its original look.",
+            ]),
+        ]
+        case .audio: [
+            HelpSection("Clip sound", [
+                "In the **Audio** tab, set the volume of the selected clip, mute it, and fade its sound in and out. The waveform in the timeline shows the result.",
+            ]),
+            HelpSection("Loudness normalization", [
+                "**Normalize loudness** makes all clips equally loud, measured in LUFS. Choose the target that fits where the video goes: -14 LUFS for streaming, -16 LUFS for online video, -23 LUFS for broadcast. VEdit measures each clip once in the background.",
+            ]),
+            HelpSection("Background music", [
+                "**File › Add Music…** (⇧⌘M) puts an audio file under the whole video. Set its volume and fades, and let it loop until the video ends. It is normalized along with the clips.",
+            ]),
+        ]
+        case .titlesAndOverlays: [
+            HelpSection("Titles", [
+                "**Clip › Add Title at Playhead** (⌘T) adds text over the video. In the **Text** tab, type the text and choose its position, size, colour and an optional background box. Set when it starts, how long it stays, and its fade.",
+                "In the timeline, drag a title to move it, or drag its ends to change when it starts and stops.",
+            ]),
+            HelpSection("Overlays and picture-in-picture", [
+                "**Clip › Add Overlay at Playhead…** (⇧⌘O) shows a picture or a movie over the main video: a logo, a watermark or a second camera. PNG pictures keep their transparency.",
+                "In the **Overlays** tab, place it with the corner buttons or exact position and size, set its opacity, add a white frame, and fade it in and out. A movie overlay can play its sound too.",
+                "Several overlays stack; **Bring Forward** and **Send Backward** change which one is on top. Drag overlays in their timeline row like titles.",
+            ]),
+        ]
+        case .projects: [
+            HelpSection(nil, [
+                "**File › Save Project** (⌘S) stores the timeline with all settings as a .veditproj file. **Open…** (⌘O) and a double-click in Finder open it again. **New Project** (⌘N) starts over.",
+                "A project refers to your media files; it doesn't copy them. VEdit remembers both where each file was and where it lies relative to the project, so a folder with the project and its media can be moved or copied to another Mac. Lookup tables are stored inside the project.",
+                "VEdit asks before closing the window, quitting, or opening another project while there are unsaved changes.",
+            ]),
+            HelpSection("Missing media", [
+                "When a file can't be found, VEdit looks next to the project file. Clips that are still missing are left out and listed in a message.",
+            ]),
+        ]
+        case .exporting: [
+            HelpSection(nil, [
+                "**File › Export…** (⌘E) writes the timeline to a movie file. Choose the size, frame rate, file type and encoding, then where to save it.",
+            ]),
+            HelpSection("Encoding", [
+                "**Original quality** copies the video without re-encoding. It works only when all clips already match the output size and frame rate and no picture or sound setting is changed.",
+                "**H.264** plays everywhere. **HEVC** makes smaller files of the same quality on newer devices. **ProRes 422** makes large files that suit further editing; it needs the QuickTime (.mov) file type.",
+            ]),
+            HelpSection("While it runs", [
+                "The sheet shows the progress; **Stop Export** cancels it and removes the partial file. When it is done, **Show in Finder** reveals the new movie.",
+            ]),
+        ]
+        case .shortcuts: [
+            HelpSection(nil, [
+                "Shortcuts without ⌘ (Space, arrows, I, O, ⌫) go to a text field instead while you type in one.",
+            ]),
+        ]
+        case .troubleshooting: [
+            HelpSection("A file can't be added", [
+                "VEdit reads what AVFoundation reads. A movie in another format (AVI, MKV, WebM) needs converting first, for example to .mp4.",
+            ]),
+            HelpSection("Export fails", [
+                "If **Original quality** isn't possible, choose H.264 or HEVC. ProRes needs the .mov file type. Check that the destination has enough free space.",
+            ]),
+            HelpSection("Caches", [
+                "Still pictures are turned into short movies so they play like clips. They are kept in ~/Library/Caches/VEdit and can be deleted at any time when VEdit isn't running.",
+            ]),
+            HelpSection("Version", [
+                "**VEdit › About VEdit** shows the version and build. Source and issues: https://github.com/stbraun/vedit",
+            ]),
+        ]
+        }
+    }
+}
+
+struct HelpSection: Hashable {
+    let heading: String?
+    let paragraphs: [String]
+
+    init(_ heading: String?, _ paragraphs: [String]) {
+        self.heading = heading
+        self.paragraphs = paragraphs
+    }
+}
+
+enum HelpContent {
+    struct ShortcutGroup: Hashable {
+        let title: String
+        let entries: [Shortcut]
+    }
+
+    struct Shortcut: Hashable {
+        let keys: String
+        let action: String
+    }
+
+    static let shortcuts: [ShortcutGroup] = [
+        ShortcutGroup(title: "File", entries: [
+            Shortcut(keys: "⌘N", action: "New project"),
+            Shortcut(keys: "⌘O", action: "Open movies, pictures or a project"),
+            Shortcut(keys: "⌘I", action: "Add clips to the end"),
+            Shortcut(keys: "⇧⌘M", action: "Add or replace background music"),
+            Shortcut(keys: "⌘S", action: "Save project"),
+            Shortcut(keys: "⇧⌘S", action: "Save project as"),
+            Shortcut(keys: "⌘E", action: "Export"),
+        ]),
+        ShortcutGroup(title: "Edit", entries: [
+            Shortcut(keys: "⌘Z", action: "Undo"),
+            Shortcut(keys: "⇧⌘Z", action: "Redo"),
+        ]),
+        ShortcutGroup(title: "Clip", entries: [
+            Shortcut(keys: "⌥I", action: "Trim start to playhead"),
+            Shortcut(keys: "⌥O", action: "Trim end to playhead"),
+            Shortcut(keys: "⌘B", action: "Split at playhead"),
+            Shortcut(keys: "⌘D", action: "Duplicate the selected clip"),
+            Shortcut(keys: "I", action: "Mark in"),
+            Shortcut(keys: "O", action: "Mark out"),
+            Shortcut(keys: "⌥X", action: "Clear marks"),
+            Shortcut(keys: "⇧⌫", action: "Ripple delete the marked range"),
+            Shortcut(keys: "⌥⌘←", action: "Move the selected clip left"),
+            Shortcut(keys: "⌥⌘→", action: "Move the selected clip right"),
+            Shortcut(keys: "⌘T", action: "Add a title at the playhead"),
+            Shortcut(keys: "⇧⌘O", action: "Add an overlay at the playhead"),
+            Shortcut(keys: "⌫", action: "Remove the selected title, overlay or clip"),
+        ]),
+        ShortcutGroup(title: "Playback", entries: [
+            Shortcut(keys: "Space", action: "Play or pause"),
+            Shortcut(keys: "←", action: "Previous frame"),
+            Shortcut(keys: "→", action: "Next frame"),
+            Shortcut(keys: "⇧←", action: "Back 1 second"),
+            Shortcut(keys: "⇧→", action: "Forward 1 second"),
+            Shortcut(keys: "Home", action: "Go to start"),
+            Shortcut(keys: "End", action: "Go to end"),
+        ]),
+        ShortcutGroup(title: "Window", entries: [
+            Shortcut(keys: "⌥⌘I", action: "Show or hide the inspector"),
+            Shortcut(keys: "⌘?", action: "VEdit Help"),
+        ]),
+    ]
+}

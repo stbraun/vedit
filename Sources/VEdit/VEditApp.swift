@@ -18,6 +18,28 @@ struct VEditApp: App {
             EditCommands(project: appDelegate.project)
             ClipCommands(project: appDelegate.project, player: appDelegate.player)
             PlaybackCommands(player: appDelegate.player)
+            AppInfoCommands()
+        }
+
+        Window("VEdit Help", id: HelpView.windowID) {
+            HelpView()
+        }
+        .defaultSize(width: 900, height: 640)
+        .commandsRemoved()
+    }
+}
+
+/// VEdit > About VEdit and Help > VEdit Help (⌘?).
+struct AppInfoCommands: Commands {
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some Commands {
+        CommandGroup(replacing: .appInfo) {
+            Button("About VEdit") { AboutPanel.show() }
+        }
+        CommandGroup(replacing: .help) {
+            Button("VEdit Help") { openWindow(id: HelpView.windowID) }
+                .keyboardShortcut("?", modifiers: .command)
         }
     }
 }
