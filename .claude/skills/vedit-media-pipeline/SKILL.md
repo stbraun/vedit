@@ -12,9 +12,16 @@ user-invocable: true
    overlays, music, normalization, `captions` (subtitles, chapters, burn-in
    style), voice-overs with `ducking`, and output size and frame rate.
 2. `TimelineLayout.segments` places clips on the timeline. A transition
-   overlaps the next clip; speed scales the duration.
+   overlaps the next clip; speed scales the duration. A `SpeedRamp` (speed
+   points over the used source, linear in between) maps source ↔ timeline
+   time exactly (`Clip.sourceOffset`/`timelineOffset`); `TimelineLayout`
+   uses these for `sourceTime`/`timelineTime`.
 3. `SequenceBuilder` makes an `AVMutableComposition`:
-   - clips alternate between A and B video/audio tracks, and speed uses `scaleTimeRange`;
+   - clips use one video/audio track pair, and A/B pairs only when a
+     transition overlaps (`needsSecondTrack`), so passthrough exports have a
+     single track of each kind; speed uses `scaleTimeRange`, a ramp is
+     inserted as short pieces (`SpeedRamp.pieces`, about 2 frames each, at
+     most 200), each scaled to its average speed;
    - every overlay gets its own video track, plus an audio track when it has sound;
    - music is on its own track, looped if requested;
    - every voice-over gets its own audio track (`voiceOverPlacements`).
@@ -29,10 +36,18 @@ user-invocable: true
    - `VideoSettings.motion` (Ken Burns) zooms and pans the placed picture.
    - Overlays resolve their keyframed layout at the frame time, and
      `chromaKey` keys them through a cached colour cube.
+   - Order for a clip: rotate/flip, `PrivacyBlur` (Vision face rectangles
+     plus fixed regions, blur or pixelate through a mask), crop, colour,
+     `ColorGrade` (`CIColorCurves` with a cached 256-entry table). For
+     overlays: blur, `removesBackground` (person segmentation), chroma key.
 5. `AudioMixBuilder` creates explicit volume ramps for gain, mute, fades,
    loudness normalization (from `AudioAnalysisStore`), music, overlay sound
    and voice-overs. `Ducking` lowers the music (optionally clip and overlay
    sound) under unmuted voice-overs; its breakpoints go into `emit`.
+   `AudioCleanup` is not a volume ramp: `addCleanup` sets one
+   `MTAudioProcessingTap` (`AudioCleanupTap`) per input track, with an
+   `AudioCleanupSchedule`; the tap finds the DSP by the composition time of
+   each buffer (`MTAudioProcessingTapGetSourceAudio`'s time range).
 6. `Exporter` runs `AVAssetExportSession` with the composition, video
    composition and audio mix. It checks preset/container compatibility, and
    passthrough only when nothing needs re-encoding.

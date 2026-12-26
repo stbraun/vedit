@@ -24,6 +24,8 @@ struct ProjectFile: Codable {
     /// Voice-overs and ducking (added in 0.2).
     var voiceOvers: [VoiceOverEntry]?
     var ducking: Ducking?
+    /// Media bin files not used in the project (added in 0.3).
+    var bin: [MediaReference]?
 
     static func isProjectFile(_ url: URL) -> Bool {
         url.pathExtension.lowercased() == fileExtension
@@ -88,6 +90,7 @@ struct ProjectFile: Codable {
         /// Plays backwards; `sourceStart` is then in the reversed copy's time (0 = the source's end).
         var reversed: Bool?
         var freezeDuration: Double?
+        var speedRamp: SpeedRamp?
 
         init(_ clip: Clip, projectDirectory: URL?) {
             media = MediaReference(clip.url, projectDirectory: projectDirectory)
@@ -99,6 +102,7 @@ struct ProjectFile: Codable {
             transition = clip.transition
             reversed = clip.isReversed ? true : nil
             freezeDuration = clip.freezeDuration
+            speedRamp = clip.speedRamp
         }
 
         /// Applies the saved edit to a freshly loaded clip, kept inside its (possibly changed) source.
@@ -111,6 +115,7 @@ struct ProjectFile: Codable {
             clip.speed = min(max(speed, Speed.range.lowerBound), Speed.range.upperBound)
             clip.transition = transition
             clip.freezeDuration = freezeDuration.map { min(max($0, Clip.freezeRange.lowerBound), Clip.freezeRange.upperBound) }
+            clip.speedRamp = freezeDuration == nil ? speedRamp : nil
         }
     }
 

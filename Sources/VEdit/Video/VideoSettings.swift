@@ -22,6 +22,12 @@ struct VideoSettings: Equatable, Sendable, Codable {
     var motion: Motion?
     /// Only for overlays: makes a coloured background (green or blue screen) transparent.
     var chromaKey: ChromaKey?
+    /// Lift/gamma/gain and curves, after the colour correction.
+    var grade: ColorGrade?
+    /// Blurred faces and regions.
+    var privacyBlur: PrivacyBlur?
+    /// Only for overlays: keeps the people and makes the background transparent.
+    var removesBackground: Bool?
 
     static let maxFade: Double = 10
 

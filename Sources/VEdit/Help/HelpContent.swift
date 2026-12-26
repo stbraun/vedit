@@ -86,6 +86,13 @@ enum HelpTopic: String, CaseIterable, Identifiable, Hashable {
             HelpSection("Snapping", [
                 "While you drag a clip edge, a title, overlay, voice-over, subtitle or chapter, or the playhead, it snaps to nearby clip edges, marks, the playhead and the edges of other items. A yellow line shows where. **View › Snapping** (N) turns it off and on.",
             ]),
+            HelpSection("Selecting several clips", [
+                "⌘-click clips to add them to the selection or take them out; ⇧-click selects every clip between the selected one and the one you click. **Edit › Select All Clips** (⌥⌘A) selects all. Drag one of the selected clips to move them together; **Move Left**, **Move Right** and **Delete** act on all of them. The inspector shows the clip you clicked last.",
+            ]),
+            HelpSection("Media bin", [
+                "**View › Show Media Bin** (⌥⌘B) lists every file in the project, with a thumbnail, even when it is no longer on the timeline. Add files with **File › Import Media to Bin…** (⇧⌘I), the **+** button, or by dropping them on the bin. A check mark shows media that is in use.",
+                "Drag a movie or picture from the bin onto the clips to insert it at the nearest clip edge (a blue line shows where); a double-click appends it. Right-click an item to insert it at the playhead, add it as an overlay, music or voice-over, show it in Finder, or remove it from the bin. The bin is saved with the project.",
+            ]),
             HelpSection("Output size", [
                 "The video is as large as the largest clip, at its frame rate. Other clips are fitted into that frame (or fill it, cropping the edges; see **Framing** in the Video inspector). Change size and frame rate in the Export sheet.",
             ]),
@@ -97,6 +104,7 @@ enum HelpTopic: String, CaseIterable, Identifiable, Hashable {
             ]),
             HelpSection("Splitting and duplicating", [
                 "**Clip › Split at Playhead** (⌘B) cuts the clip under the playhead into two clips that keep its settings.",
+                "**Clip › Split at Scene Cuts** finds the cuts inside the selected clip (where the picture changes abruptly) and splits it there, in one step you can undo. Use it on a movie that was already edited elsewhere.",
                 "**Duplicate** (⌘D) puts a copy of the selected clip right after it.",
             ]),
             HelpSection("Freeze frames and playing backwards", [
@@ -108,8 +116,14 @@ enum HelpTopic: String, CaseIterable, Identifiable, Hashable {
                 "**Ripple Delete Marked Range** (⇧⌫) removes the marked part, even across several clips, and closes the gap. Titles and overlays after it move along. **Clear Marks** (⌥X) removes the marks.",
             ]),
             HelpSection("Arranging", [
-                "**Move Left** (⌥⌘←) and **Move Right** (⌥⌘→) change the order of the selected clip. **Delete** (⌫) removes it from the timeline.",
+                "**Move Left** (⌥⌘←) and **Move Right** (⌥⌘→) change the order of the selected clips. **Delete** (⌫) removes them from the timeline.",
                 "Every change can be undone with ⌘Z and redone with ⇧⌘Z.",
+            ]),
+            HelpSection("Copying settings between clips", [
+                "**Edit › Copy Clip Settings** (⌥⌘C) takes the picture, sound, speed and transition settings of the selected clip. **Paste Clip Settings** (⌥⌘V) gives them to every selected clip; **Paste Some Clip Settings** pastes only the picture, the sound or the speed. The clips' context menu has the same commands.",
+            ]),
+            HelpSection("Shuttle (J, K, L)", [
+                "**L** plays forwards and **J** backwards; press the same key again to go faster (2×, 4×, 8×), the other key to slow down and turn around. **K** stops. The speed is shown next to the time.",
             ]),
         ]
         case .video: [
@@ -118,6 +132,7 @@ enum HelpTopic: String, CaseIterable, Identifiable, Hashable {
             ]),
             HelpSection("Speed and transitions", [
                 "**Speed** plays the clip from a quarter of normal speed up to four times as fast; its sound follows.",
+                "Choose **Ramp** to change the speed within the clip. Click the graph to add a speed point, drag it up or down (it snaps to common speeds), and double-click it to remove it; the speed changes smoothly between points. **Presets** has slow motion in the middle, a fast middle, speeding up and slowing down. The clip's length on the timeline follows.",
                 "**Transition to next** blends the clip into the following one: **Cross Dissolve** or **Dip to Black**, with its duration. The two clips overlap for that time, so the video gets shorter.",
             ]),
             HelpSection("Crop and orientation", [
@@ -130,10 +145,24 @@ enum HelpTopic: String, CaseIterable, Identifiable, Hashable {
                 "**Color Correction** sets exposure, contrast, saturation, temperature and tint. **Look** applies a preset (Black & White, Sepia, Vivid, …) or a .cube lookup table you load. **Fade** fades the picture in from and out to black.",
                 "**Reset All Picture Settings** returns the clip to its original look.",
             ]),
+            HelpSection("Colour grading", [
+                "**Color Grading** has three colour wheels: **Lift** tints the shadows, **Gamma** the midtones and **Gain** the highlights. Drag the dot away from the centre to add that colour; the slider under each wheel makes that range darker or lighter. Double-click a wheel to reset it.",
+                "The **Curve** editor bends the brightness of the picture (Master) or of one colour channel. Click to add a point, drag it, double-click it to remove it.",
+            ]),
+            HelpSection("Scopes", [
+                "**View › Show Scopes** (⌥⌘S) shows a histogram, waveform or vectorscope of the picture in the preview, next to it. The histogram and waveform show where brightness clips at black or white; the vectorscope shows hue and saturation, with a line for skin tones.",
+            ]),
+            HelpSection("Blurring faces and regions", [
+                "**Blur Faces & Regions** hides faces, number plates or screens. **Blur faces** finds faces in every frame and blurs them; **Add Region** blurs a fixed rectangle you place with its position and size. Choose blur or pixelate and the strength. It works on clips and on overlays.",
+                "For an overlay, **Remove the background behind people** keeps only the people in the picture, like a green screen without the green.",
+            ]),
         ]
         case .audio: [
             HelpSection("Clip sound", [
                 "In the **Audio** tab, set the volume of the selected clip, mute it, and fade its sound in and out. The waveform in the timeline shows the result.",
+            ]),
+            HelpSection("Cleanup and EQ", [
+                "**Cleanup & EQ** improves recorded speech. **Enhance voice** sets everything at once; or set it yourself: **Low cut** removes rumble below 80 Hz, the three bands raise or lower the bass, the voice range and the treble, **Noise reduction** lowers steady background noise between words, and **Compression** evens out loud and quiet parts. It is available for clips, music and voice-overs and applies to playback and export.",
             ]),
             HelpSection("Loudness normalization", [
                 "**Normalize loudness** makes all clips equally loud, measured in LUFS. Choose the target that fits where the video goes: -14 LUFS for streaming, -16 LUFS for online video, -23 LUFS for broadcast. VEdit measures each clip once in the background.",
@@ -170,6 +199,7 @@ enum HelpTopic: String, CaseIterable, Identifiable, Hashable {
         case .subtitles: [
             HelpSection("Subtitles", [
                 "**Clip › Add Subtitle at Playhead** (⌥T) adds a line of text in the **Subtitles** tab and in its own row under the clips. Type the text, then set when it starts and how long it stays, or use **Start at Playhead** and **End at Playhead** while you play the video. Adding a subtitle while another is showing ends that one there.",
+                "**More › Subtitles from Speech…** listens to the clips and voice-overs (not the music) and writes what is said as subtitles, split into lines of a readable length. The recognition runs on your Mac. For a language used for the first time, macOS has to download its speech model once; VEdit asks before it does.",
                 "**More › Import SRT…** reads a SubRip subtitle file; **Export SRT…** writes one. Subtitles are drawn at the bottom of the picture when **Draw subtitles into the picture** is on. Otherwise the export can add them as a subtitle track that viewers switch on and off.",
             ]),
             HelpSection("Chapters", [
@@ -211,7 +241,7 @@ enum HelpTopic: String, CaseIterable, Identifiable, Hashable {
         ]
         case .shortcuts: [
             HelpSection(nil, [
-                "Shortcuts without ⌘ (Space, arrows, I, O, N, ⌫ and the ⌥ letters) go to a text field instead while you type in one.",
+                "Shortcuts without ⌘ (Space, arrows, I, O, J, K, L, N, ⌫ and the ⌥ letters) go to a text field instead while you type in one.",
             ]),
         ]
         case .troubleshooting: [
@@ -220,6 +250,9 @@ enum HelpTopic: String, CaseIterable, Identifiable, Hashable {
             ]),
             HelpSection("Export fails", [
                 "If **Original quality** isn't possible, choose H.264 or HEVC. ProRes needs the .mov file type. Check that the destination has enough free space.",
+            ]),
+            HelpSection("Subtitles from Speech isn't offered for my language", [
+                "Speech recognition supports the languages macOS offers for it. If the speech model can't be downloaded, check the network connection once; afterwards recognition works offline.",
             ]),
             HelpSection("Caches", [
                 "Still pictures are turned into short movies so they play like clips, and clips playing backwards use a reversed copy. Both are kept in ~/Library/Caches/VEdit and can be deleted at any time when VEdit isn't running.",
@@ -258,6 +291,7 @@ enum HelpContent {
             Shortcut(keys: "⌘N", action: "New project"),
             Shortcut(keys: "⌘O", action: "Open movies, pictures or a project"),
             Shortcut(keys: "⌘I", action: "Add clips to the end"),
+            Shortcut(keys: "⇧⌘I", action: "Import media into the media bin"),
             Shortcut(keys: "⇧⌘M", action: "Add or replace background music"),
             Shortcut(keys: "⌘S", action: "Save project"),
             Shortcut(keys: "⇧⌘S", action: "Save project as"),
@@ -268,6 +302,9 @@ enum HelpContent {
         ShortcutGroup(title: "Edit", entries: [
             Shortcut(keys: "⌘Z", action: "Undo"),
             Shortcut(keys: "⇧⌘Z", action: "Redo"),
+            Shortcut(keys: "⌥⌘A", action: "Select all clips"),
+            Shortcut(keys: "⌥⌘C", action: "Copy the selected clip's settings"),
+            Shortcut(keys: "⌥⌘V", action: "Paste clip settings to the selected clips"),
         ]),
         ShortcutGroup(title: "Clip", entries: [
             Shortcut(keys: "⌥I", action: "Trim start to playhead"),
@@ -279,8 +316,8 @@ enum HelpContent {
             Shortcut(keys: "O", action: "Mark out"),
             Shortcut(keys: "⌥X", action: "Clear marks"),
             Shortcut(keys: "⇧⌫", action: "Ripple delete the marked range"),
-            Shortcut(keys: "⌥⌘←", action: "Move the selected clip left"),
-            Shortcut(keys: "⌥⌘→", action: "Move the selected clip right"),
+            Shortcut(keys: "⌥⌘←", action: "Move the selected clips left"),
+            Shortcut(keys: "⌥⌘→", action: "Move the selected clips right"),
             Shortcut(keys: "⌘T", action: "Add a title at the playhead"),
             Shortcut(keys: "⇧⌘O", action: "Add an overlay at the playhead"),
             Shortcut(keys: "⌥T", action: "Add a subtitle at the playhead"),
@@ -290,6 +327,9 @@ enum HelpContent {
         ]),
         ShortcutGroup(title: "Playback", entries: [
             Shortcut(keys: "Space", action: "Play or pause"),
+            Shortcut(keys: "J", action: "Play backwards; again for faster"),
+            Shortcut(keys: "K", action: "Stop"),
+            Shortcut(keys: "L", action: "Play forwards; again for faster"),
             Shortcut(keys: "←", action: "Previous frame"),
             Shortcut(keys: "→", action: "Next frame"),
             Shortcut(keys: "⇧←", action: "Back 1 second"),
@@ -299,6 +339,8 @@ enum HelpContent {
         ]),
         ShortcutGroup(title: "View", entries: [
             Shortcut(keys: "N", action: "Turn snapping on or off"),
+            Shortcut(keys: "⌥⌘S", action: "Show or hide the scopes"),
+            Shortcut(keys: "⌥⌘B", action: "Show or hide the media bin"),
         ]),
         ShortcutGroup(title: "Window", entries: [
             Shortcut(keys: "⌥⌘I", action: "Show or hide the inspector"),

@@ -12,6 +12,13 @@ final class PlayerController {
     private(set) var isPlaying = false
     private(set) var frameRate: Double = 30
     private(set) var hasItem = false
+    /// The J/K/L shuttle speed: negative plays backwards, 0 when stopped or playing normally (Space).
+    private(set) var shuttleRate: Double = 0
+
+    /// Shuttle speeds; each further press of J or L moves one step up.
+    nonisolated static let shuttleSpeeds: [Double] = [1, 2, 4, 8]
+
+    @ObservationIgnored private var reverseTask: Task<Void, Never>?
 
     @ObservationIgnored private var timeObserver: Any?
     @ObservationIgnored private var statusObservation: NSKeyValueObservation?
@@ -35,6 +42,7 @@ final class PlayerController {
                 // playing → paused transition, or a stale time would overwrite a newer seek target.
                 if self.isPlaying, !playing { self.currentTime = time }
                 self.isPlaying = playing
+                if !playing, self.reverseTask == nil { self.shuttleRate = 0 }
             }
         }
     }
@@ -73,6 +81,7 @@ final class PlayerController {
     }
 
     func unload() {
+        stopShuttle()
         player.pause()
         player.replaceCurrentItem(with: nil)
         duration = .zero
@@ -86,6 +95,7 @@ final class PlayerController {
 
     func play() {
         guard hasItem else { return }
+        stopShuttle()
         // Restart from the beginning when at (or within a frame of) the end.
         if duration.isNumeric, (duration - currentTime).seconds < 1 / frameRate {
             seek(to: .zero)
@@ -94,7 +104,77 @@ final class PlayerController {
     }
 
     func pause() {
+        stopShuttle()
         player.pause()
+    }
+
+    // MARK: Shuttle (J/K/L)
+
+    /// L plays forwards and J backwards; pressing the same key again goes faster (1×, 2×, 4×, 8×),
+    /// the other key slows down and then turns around.
+    func shuttle(forward: Bool) {
+        guard hasItem else { return }
+        shuttle(to: Self.nextShuttleRate(from: shuttleRate, forward: forward))
+    }
+
+    /// The speed after pressing L (`forward`) or J at `rate`.
+    nonisolated static func nextShuttleRate(from rate: Double, forward: Bool) -> Double {
+        let direction: Double = forward ? 1 : -1
+        let magnitude = abs(rate)
+        if rate == 0 { return direction }
+        if (rate > 0) == forward {
+            let next = shuttleSpeeds.first { $0 > magnitude } ?? shuttleSpeeds.last!
+            return direction * next
+        }
+        // Against the current direction: slow down one step, then stop and turn.
+        guard let lower = shuttleSpeeds.last(where: { $0 < magnitude }) else { return 0 }
+        return -direction * lower
+    }
+
+    /// K: stop the shuttle (and playback).
+    func stopShuttling() {
+        pause()
+    }
+
+    private func shuttle(to rate: Double) {
+        reverseTask?.cancel()
+        reverseTask = nil
+        guard rate != 0 else {
+            shuttleRate = 0
+            player.pause()
+            return
+        }
+        if rate > 0, duration.isNumeric, (duration - currentTime).seconds < 1 / frameRate { seek(to: .zero) }
+        shuttleRate = rate
+        if rate > 0 || player.currentItem?.canPlayReverse == true {
+            if rate < 0, currentTime <= .zero { shuttleRate = 0; return }
+            player.rate = Float(rate)
+        } else {
+            // The item can't play backwards: show frames stepping back at the shuttle speed.
+            player.pause()
+            reverseTask = Task { @MainActor [weak self] in
+                let interval = 1.0 / 15
+                while !Task.isCancelled {
+                    guard let self else { return }
+                    let target = self.currentTime - Timecode.time(seconds: interval * abs(rate))
+                    if target <= .zero {
+                        self.seek(to: .zero)
+                        self.reverseTask = nil
+                        self.shuttleRate = 0
+                        return
+                    }
+                    self.currentTime = target
+                    _ = await self.player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+                    try? await Task.sleep(for: .seconds(interval))
+                }
+            }
+        }
+    }
+
+    private func stopShuttle() {
+        reverseTask?.cancel()
+        reverseTask = nil
+        shuttleRate = 0
     }
 
     /// Frame-accurate seek; the UI updates immediately without waiting for the decoder.

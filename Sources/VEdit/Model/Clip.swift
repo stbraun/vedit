@@ -53,6 +53,8 @@ struct Clip: Identifiable {
     var transition: Transition?
     /// Seconds a freeze frame is shown; `nil` for a normal clip.
     var freezeDuration: Double?
+    /// Speed changing within the clip; replaces `speed` while set.
+    var speedRamp: SpeedRamp?
 
     static let freezeRange: ClosedRange<Double> = 0.2...60
 
@@ -72,13 +74,31 @@ struct Clip: Identifiable {
         if let freezeDuration { return Timecode.time(seconds: freezeDuration) }
         // On the 600 000 timescale used for all timeline maths. (CMTimeMultiplyByFloat64 gives a
         // 1e9 timescale; with that, exporting two clips after a sped-up one never finished.)
+        if let speedRamp { return Timecode.time(seconds: speedRamp.timelineDuration(forSource: usedDuration.seconds)) }
         return speed == 1 ? usedDuration : Timecode.time(seconds: usedDuration.seconds / speed)
     }
-    /// Seconds of source played per second of timeline: the speed, or almost 0 for a freeze frame.
+    /// Seconds of source played per second of timeline: the speed, its average over a ramp, or
+    /// almost 0 for a freeze frame.
     var rate: Double {
-        guard isFreezeFrame else { return speed }
+        guard isFreezeFrame || speedRamp != nil else { return speed }
         let timeline = timelineDuration.seconds
         return timeline > 0 ? usedDuration.seconds / timeline : 1
+    }
+    /// Whether the clip plays at another speed than normal (constant or ramped).
+    var changesSpeed: Bool { speedRamp != nil || speed != 1 }
+
+    /// Seconds of source (after `sourceRange.start`) shown `offset` timeline seconds into the clip.
+    func sourceOffset(atTimelineOffset offset: Double) -> Double {
+        guard let speedRamp, !isFreezeFrame else { return offset * rate }
+        let duration = usedDuration.seconds
+        return speedRamp.sourceFraction(atTimelineOffset: offset, duration: duration) * duration
+    }
+
+    /// Timeline seconds into the clip where `offset` seconds of source (after `sourceRange.start`) play.
+    func timelineOffset(atSourceOffset offset: Double) -> Double {
+        guard let speedRamp, !isFreezeFrame else { return offset / rate }
+        let duration = usedDuration.seconds
+        return speedRamp.timelineOffset(atSourceFraction: duration > 0 ? offset / duration : 0, duration: duration)
     }
     var aspectRatio: Double { naturalSize.height > 0 ? naturalSize.width / naturalSize.height : 16.0 / 9.0 }
 

@@ -17,6 +17,8 @@ struct TimelineView: View {
     @AppStorage(Snapping.defaultsKey) private var snapping = true
     /// Where a dragged edge or the playhead has snapped (a guide line is drawn there).
     @State private var snapGuide: Double?
+    /// Where dropped media would be inserted (timeline seconds of the clip boundary).
+    @State private var dropBoundary: Double?
 
     /// A block in the titles or overlays row.
     private enum LaneItem: Equatable {
@@ -49,6 +51,8 @@ struct TimelineView: View {
 
     private struct ClipDrag {
         let clipID: Clip.ID
+        /// The clips moved together: the selection when the dragged clip is part of it.
+        var group: Set<Clip.ID> = []
         var translation: CGFloat = 0
         var isMoving = false
         var targetIndex: Int
@@ -243,7 +247,7 @@ struct TimelineView: View {
 
         return ZStack(alignment: .topLeading) {
             ForEach(segments) { segment in
-                let isDragged = drag?.clipID == segment.id && drag?.isMoving == true
+                let isDragged = drag?.group.contains(segment.id) == true && drag?.isMoving == true
                 let activeTrim = trim?.clipID == segment.id ? trim : nil
                 ClipStripView(
                     clip: segment.clip,
@@ -252,7 +256,7 @@ struct TimelineView: View {
                     height: stripHeight,
                     waveformHeight: waveformHeight,
                     audio: audioState(for: segment.clip),
-                    isSelected: segment.id == project.selectedClipID,
+                    isSelected: project.selectedClipIDs.contains(segment.id),
                     isTrimming: activeTrim != nil,
                     onTrimChanged: { edge, dx in
                         updateTrim(segment, edge: edge, translation: dx, pixelsPerSecond: pixelsPerSecond)
@@ -275,6 +279,18 @@ struct TimelineView: View {
         .animation(.easeOut(duration: 0.15), value: drag?.targetIndex)
         .contentShape(Rectangle())
         .gesture(clipGesture(segments: segments, pixelsPerSecond: pixelsPerSecond))
+        .overlay(alignment: .topLeading) {
+            if let dropBoundary {
+                Rectangle()
+                    .fill(Color.accentColor)
+                    .frame(width: 3, height: trackHeight)
+                    .offset(x: dropBoundary * pixelsPerSecond - 1.5)
+                    .allowsHitTesting(false)
+            }
+        }
+        // Media from the bin or Finder is inserted at the nearest clip boundary.
+        .onDrop(of: [.fileURL], delegate: MediaDropDelegate(
+            pixelsPerSecond: pixelsPerSecond, project: project, boundary: $dropBoundary))
     }
 
     /// X position of every clip. While a clip is dragged, the others make room at the drop position
@@ -285,19 +301,37 @@ struct TimelineView: View {
             for segment in segments { positions[segment.id] = segment.start.seconds * pixelsPerSecond }
             return positions
         }
-        var order = segments.filter { $0.id != drag.clipID }
-        order.insert(dragged, at: min(drag.targetIndex, order.count))
+        let moving = segments.filter { drag.group.contains($0.id) }
+        var order = segments.filter { !drag.group.contains($0.id) }
+        order.insert(contentsOf: moving, at: min(drag.targetIndex, order.count))
         var x: CGFloat = 0
         for segment in order {
             positions[segment.id] = x
             x += segment.duration.seconds * pixelsPerSecond
         }
-        positions[dragged.id] = dragged.start.seconds * pixelsPerSecond + drag.translation
+        // The moved clips follow the pointer side by side, keeping the dragged one under it.
+        var blockX = dragged.start.seconds * pixelsPerSecond + drag.translation
+        for segment in moving {
+            if segment.id == dragged.id { break }
+            blockX -= segment.duration.seconds * pixelsPerSecond
+        }
+        for segment in moving {
+            positions[segment.id] = blockX
+            blockX += segment.duration.seconds * pixelsPerSecond
+        }
         return positions
     }
 
     @ViewBuilder
     private func clipMenu(_ clip: Clip) -> some View {
+        Button("Copy Settings") { project.copyClipSettings(from: clip.id) }
+        Button(project.selectedClipIDs.count > 1 && project.selectedClipIDs.contains(clip.id)
+               ? "Paste Settings to \(project.selectedClipIDs.count) Clips" : "Paste Settings") {
+            if !project.selectedClipIDs.contains(clip.id) { project.selectClip(clip.id) }
+            project.pasteClipSettings()
+        }
+        .disabled(project.copiedClipSettings == nil)
+        Divider()
         Button("Reset Trim") { project.resetTrim(clip.id) }
             .disabled(!clip.isTrimmed)
         Button("Split at Playhead") { project.split(at: player.currentTime) }
@@ -305,6 +339,8 @@ struct TimelineView: View {
         Button("Duplicate") { project.duplicate(clip.id) }
         Button("Freeze Frame") { project.freezeFrame(at: player.currentTime) }
             .disabled(project.segment(at: player.currentTime)?.id != clip.id)
+        Button("Split at Scene Cuts") { Task { await project.splitAtSceneCuts(clip.id) } }
+            .disabled(clip.isStill || clip.isFreezeFrame || project.activity != nil)
         if !clip.isStill, !clip.isFreezeFrame {
             Toggle("Play Backwards", isOn: Binding(
                 get: { clip.isReversed },
@@ -329,7 +365,10 @@ struct TimelineView: View {
             // (Freeze frames have a length instead.)
             ForEach(Speed.presets, id: \.self) { speed in
                 Button(Speed.label(speed)) {
-                    project.updateClip(clip.id, undoName: "Change Speed") { $0.speed = speed }
+                    project.updateClip(clip.id, undoName: "Change Speed") {
+                        $0.speed = speed
+                        $0.speedRamp = nil
+                    }
                 }
             }
         }
@@ -883,7 +922,9 @@ struct TimelineView: View {
                     let time = Timecode.time(seconds: value.startLocation.x / pixelsPerSecond)
                     guard let segment = project.segment(at: time),
                           let index = segments.firstIndex(where: { $0.id == segment.id }) else { return }
-                    drag = ClipDrag(clipID: segment.id, targetIndex: index)
+                    let group = project.selectedClipIDs.contains(segment.id) ? project.selectedClipIDs : [segment.id]
+                    let others = segments.prefix(index).filter { !group.contains($0.id) }.count
+                    drag = ClipDrag(clipID: segment.id, group: group, targetIndex: group.count > 1 ? others : index)
                 }
                 guard var current = drag else { return }
                 if !current.isMoving, abs(value.translation.width) < dragThreshold { return }
@@ -896,23 +937,27 @@ struct TimelineView: View {
                 defer { drag = nil }
                 guard let current = drag else { return }
                 if current.isMoving {
-                    project.move(current.clipID, to: current.targetIndex)
+                    project.move(current.group, to: current.targetIndex)
                 } else {
-                    project.selectedClipID = current.clipID
-                    project.selectedTitleID = nil
-                    project.selectedOverlayID = nil
-                    player.seek(toSeconds: value.location.x / pixelsPerSecond)
+                    let flags = NSEvent.modifierFlags
+                    let toggling = flags.contains(.command), extending = flags.contains(.shift)
+                    project.selectClip(current.clipID, toggling: toggling, extending: extending)
+                    if !toggling, !extending { player.seek(toSeconds: value.location.x / pixelsPerSecond) }
                 }
             }
     }
 
-    /// Where the dragged clip would land: the number of other clips whose center lies left of its center.
+    /// Where the dragged clips would land: the number of other clips whose center lies left of the
+    /// center of the dragged clip.
     private func dropIndex(for drag: ClipDrag, segments: [EditorProject.Segment], pixelsPerSecond: Double) -> Int {
         guard let dragged = segments.first(where: { $0.id == drag.clipID }) else { return drag.targetIndex }
-        let center = (dragged.start.seconds + dragged.duration.seconds / 2) * pixelsPerSecond + drag.translation
+        let moving = segments.filter { drag.group.contains($0.id) }
+        let before = moving.prefix { $0.id != dragged.id }.reduce(0) { $0 + $1.duration.seconds }
+        let width = moving.reduce(0) { $0 + $1.duration.seconds }
+        let center = (dragged.start.seconds - before + width / 2) * pixelsPerSecond + drag.translation
         var x: CGFloat = 0
         var index = 0
-        for segment in segments where segment.id != drag.clipID {
+        for segment in segments where !drag.group.contains(segment.id) {
             let width = segment.duration.seconds * pixelsPerSecond
             if x + width / 2 < center { index += 1 }
             x += width
@@ -925,6 +970,57 @@ struct TimelineView: View {
         guard zoom > 1, player.isPlaying, visibleRect.width > 0 else { return }
         if x > visibleRect.maxX - 24 || x < visibleRect.minX {
             scrollPosition.scrollTo(x: max(x - 24, 0))
+        }
+    }
+}
+
+/// Inserts dropped movies and images at the clip boundary nearest to the pointer, marking it while
+/// the drag is over the clip track.
+private struct MediaDropDelegate: DropDelegate {
+    let pixelsPerSecond: Double
+    let project: EditorProject
+    @Binding var boundary: Double?
+
+    private func index(_ info: DropInfo) -> Int {
+        project.insertionIndex(near: Timecode.time(seconds: max(info.location.x, 0) / pixelsPerSecond))
+    }
+
+    @MainActor
+    private func boundaryTime(_ index: Int) -> Double {
+        let segments = project.segments
+        return index < segments.count ? segments[index].start.seconds : project.totalDuration.seconds
+    }
+
+    func validateDrop(info: DropInfo) -> Bool { info.hasItemsConforming(to: [.fileURL]) }
+
+    func dropEntered(info: DropInfo) { boundary = boundaryTime(index(info)) }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        boundary = boundaryTime(index(info))
+        return DropProposal(operation: .copy)
+    }
+
+    func dropExited(info: DropInfo) { boundary = nil }
+
+    func performDrop(info: DropInfo) -> Bool {
+        boundary = nil
+        let target = index(info)
+        let providers = info.itemProviders(for: [.fileURL])
+        guard !providers.isEmpty else { return false }
+        Task { @MainActor in
+            var urls: [URL] = []
+            for provider in providers {
+                if let url = await Self.loadURL(provider), Clip.isSupported(url) { urls.append(url) }
+            }
+            guard !urls.isEmpty else { return }
+            await project.insert(urls: urls, at: target)
+        }
+        return true
+    }
+
+    private static func loadURL(_ provider: NSItemProvider) async -> URL? {
+        await withCheckedContinuation { continuation in
+            _ = provider.loadObject(ofClass: URL.self) { url, _ in continuation.resume(returning: url) }
         }
     }
 }

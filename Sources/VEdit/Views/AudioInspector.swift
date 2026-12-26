@@ -28,6 +28,10 @@ struct AudioInspector: View {
                         maxFade: min(AudioSettings.maxFade, clip.timelineDuration.seconds / 2),
                         onBeginEdit: { project.registerUndo($0) },
                         onChange: { name, change in project.updateAudio(of: clip.id, undoName: name, change) })
+                    AudioCleanupControls(
+                        settings: clip.audio,
+                        onBeginEdit: { project.registerUndo($0) },
+                        onChange: { name, change in project.updateAudio(of: clip.id, undoName: name, change) })
                     LabeledContent("Loudness") {
                         Text(loudnessText(url: clip.url, range: clip.sourceRange,
                                           normalizationDB: project.normalizationGainDB(for: clip)))
@@ -94,6 +98,10 @@ struct AudioInspector: View {
                 AudioControls(
                     settings: music.audio,
                     maxFade: AudioSettings.maxFade,
+                    onBeginEdit: { project.registerUndo($0) },
+                    onChange: { name, change in project.updateMusic(undoName: name) { change(&$0.audio) } })
+                AudioCleanupControls(
+                    settings: music.audio,
                     onBeginEdit: { project.registerUndo($0) },
                     onChange: { name, change in project.updateMusic(undoName: name) { change(&$0.audio) } })
                 Toggle("Loop until the video ends", isOn: Binding(
@@ -170,5 +178,65 @@ private struct AudioControls: View {
                     .help("Double-click to reset")
             }
         }
+    }
+}
+
+/// EQ, noise reduction and compression for one audio source, with a voice preset.
+struct AudioCleanupControls: View {
+    let settings: AudioSettings
+    let onBeginEdit: (String) -> Void
+    let onChange: (String?, (inout AudioSettings) -> Void) -> Void
+    @State private var isExpanded = false
+
+    private var cleanup: AudioCleanup { settings.cleanup ?? AudioCleanup() }
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $isExpanded) {
+            Picker("Preset", selection: Binding(
+                get: { cleanup == .voice ? "voice" : cleanup.isNeutral ? "none" : "custom" },
+                set: { preset in
+                    switch preset {
+                    case "voice": set("Enhance Voice") { $0 = .voice }
+                    case "none": set("Remove Cleanup") { $0 = AudioCleanup() }
+                    default: break
+                    }
+                })) {
+                Text("None").tag("none")
+                Text("Enhance voice").tag("voice")
+                if cleanup != .voice && !cleanup.isNeutral { Text("Custom").tag("custom") }
+            }
+            Toggle("Low cut (rumble below 80 Hz)", isOn: Binding(
+                get: { cleanup.lowCut }, set: { on in set("Low Cut") { $0.lowCut = on } }))
+            slider("Bass", cleanup.lowGainDB, AudioCleanup.gainRange, "%+.0f dB") { $0.lowGainDB = $1 }
+            slider("Presence", cleanup.midGainDB, AudioCleanup.gainRange, "%+.0f dB") { $0.midGainDB = $1 }
+            slider("Treble", cleanup.highGainDB, AudioCleanup.gainRange, "%+.0f dB") { $0.highGainDB = $1 }
+            slider("Noise reduction", cleanup.noiseReduction, 0...1, "%.0f %%", scale: 100) { $0.noiseReduction = $1 }
+            slider("Compression", cleanup.compression, 0...1, "%.0f %%", scale: 100) { $0.compression = $1 }
+            Text("Noise reduction lowers steady background noise between words; compression evens out loud and quiet parts.")
+                .font(.caption).foregroundStyle(.secondary)
+        } label: {
+            HStack {
+                Text("Cleanup & EQ")
+                Spacer()
+                if !cleanup.isNeutral {
+                    Text(cleanup == .voice ? "Enhance voice" : "on").foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private func set(_ undoName: String?, _ change: (inout AudioCleanup) -> Void) {
+        onChange(undoName) { settings in
+            var cleanup = settings.cleanup ?? AudioCleanup()
+            change(&cleanup)
+            settings.cleanup = cleanup.isNeutral ? nil : cleanup
+        }
+    }
+
+    private func slider(_ title: String, _ value: Double, _ range: ClosedRange<Double>, _ format: String,
+                        scale: Double = 1, apply: @escaping (inout AudioCleanup, Double) -> Void) -> some View {
+        InspectorSlider(title: title, value: value, range: range, format: { String(format: format, $0 * scale) },
+                        reset: 0, onBegin: { onBeginEdit($0) },
+                        onChange: { undoName, new in set(undoName) { apply(&$0, new) } })
     }
 }

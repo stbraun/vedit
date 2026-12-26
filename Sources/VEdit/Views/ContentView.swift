@@ -10,6 +10,8 @@ struct ContentView: View {
     @State private var trimPreview = TrimPreview()
     @State private var sequence: JoinedSequence?
     @AppStorage("showInspector") private var showInspector = true
+    @AppStorage(ScopesView.visibleKey) private var showScopes = false
+    @AppStorage(MediaBinView.visibleKey) private var showMediaBin = false
 
     var body: some View {
         @Bindable var project = project
@@ -89,10 +91,22 @@ struct ContentView: View {
 
     private var editor: some View {
         VStack(spacing: 0) {
-            PlayerView(player: player.player)
-                .frame(minHeight: 200, maxHeight: .infinity)
-                .background(.black)
-                .overlay { trimOverlay }
+            HStack(spacing: 0) {
+                if showMediaBin {
+                    MediaBinView()
+                        .frame(width: 240)
+                    Divider()
+                }
+                PlayerView(player: player.player)
+                    .frame(minHeight: 200, maxHeight: .infinity)
+                    .background(.black)
+                    .overlay { trimOverlay }
+                if showScopes {
+                    Divider()
+                    ScopesView()
+                        .frame(width: 280)
+                }
+            }
             Divider()
             TransportBar()
             Divider()
@@ -114,6 +128,7 @@ struct ContentView: View {
         case .music, .voiceOver: MusicTrack.supportedTypes
         case .replace: [ProjectFile.contentType] + Clip.supportedTypes
         case .append, .overlay: Clip.supportedTypes
+        case .bin: Clip.supportedTypes + MusicTrack.supportedTypes
         }
     }
 

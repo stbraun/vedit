@@ -77,8 +77,8 @@ enum SequenceBuildError: LocalizedError {
 }
 
 /// Joins clips in project order, rendered at `format` (by default the largest clip's size and
-/// frame rate). Clips alternate between two video (and audio) tracks so that neighbours can
-/// overlap during transitions; speed changes scale each clip's time range.
+/// frame rate). With transitions, clips alternate between two video (and audio) tracks so that
+/// neighbours can overlap; speed changes scale each clip's time range.
 @MainActor
 enum SequenceBuilder {
     static func build(_ project: ProjectSnapshot, format: OutputFormat? = nil) async throws -> JoinedSequence {
@@ -93,7 +93,9 @@ enum SequenceBuilder {
             else { throw SequenceBuildError.cannotCreateTrack }
             return track
         }
-        let needsSecondTrack = clips.count > 1
+        // A second (B) track only when clips overlap in a transition: an exported movie should
+        // have one video and one audio track, or players and editors see only the first part.
+        let needsSecondTrack = segments.contains { $0.overlapOut > .zero }
         let videoTracks = try [addTrack(.video)] + (needsSecondTrack ? [addTrack(.video)] : [])
         let hasAudio = clips.contains(where: \.playsAudio)
         let audioTracks = hasAudio ? try [addTrack(.audio)] + (needsSecondTrack ? [addTrack(.audio)] : []) : []
@@ -204,6 +206,29 @@ enum SequenceBuilder {
         let trackEnd = track.timeRange.end.isNumeric ? track.timeRange.end : .zero
         if time > trackEnd {
             track.insertEmptyTimeRange(CMTimeRange(start: trackEnd, end: time))
+        }
+        if let ramp = clip.speedRamp, !clip.isFreezeFrame {
+            // Short pieces of constant speed, each scaled to its exact length on the ramp.
+            let range = clip.sourceRange, duration = range.duration.seconds
+            let pieces = ramp.pieces(sourceDuration: duration, frameDuration: clip.frameDuration.seconds)
+            let end = time + clip.timelineDuration
+            var cursor = time, sourceCursor = range.start
+            for (index, piece) in pieces.enumerated() {
+                let last = index == pieces.count - 1
+                let sourceEnd = last ? range.end : range.start + Timecode.time(seconds: piece.to * duration)
+                let sourcePiece = CMTimeRange(start: sourceCursor, end: sourceEnd)
+                guard sourcePiece.duration > .zero else { continue }
+                let timelineEnd = last ? end
+                    : time + Timecode.time(seconds: ramp.timelineOffset(atSourceFraction: piece.to, duration: duration))
+                try track.insertTimeRange(sourcePiece, of: source, at: cursor)
+                let length = timelineEnd - cursor
+                if length > .zero, length != sourcePiece.duration {
+                    track.scaleTimeRange(CMTimeRange(start: cursor, duration: sourcePiece.duration), toDuration: length)
+                }
+                cursor = cursor + (length > .zero ? length : sourcePiece.duration)
+                sourceCursor = sourceEnd
+            }
+            return
         }
         try track.insertTimeRange(clip.sourceRange, of: source, at: time)
         if clip.timelineDuration != clip.usedDuration {

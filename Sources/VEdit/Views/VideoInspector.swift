@@ -12,17 +12,21 @@ struct VideoInspector: View {
                 motionSection(clip)
                 transformSection(clip)
                 colorSection(clip)
+                GradingSection(clip: clip)
                 lookSection(clip)
                 fadeSection(clip)
+                PrivacyBlurSection(video: clip.video, onBegin: { project.registerUndo($0) },
+                                   onChange: { name, change in project.updateVideo(of: clip.id, undoName: name, change) })
                 Section {
                     Button("Reset All Picture Settings") {
                         project.updateClip(clip.id, undoName: "Reset Picture") {
                             $0.video = VideoSettings()
                             $0.speed = 1
+                            $0.speedRamp = nil
                             $0.transition = nil
                         }
                     }
-                    .disabled(clip.video.isNeutral && clip.speed == 1 && clip.transition == nil)
+                    .disabled(clip.video.isNeutral && !clip.changesSpeed && clip.transition == nil)
                 }
             } else {
                 Text("Select a clip in the timeline to adjust its picture.").foregroundStyle(.secondary)
@@ -41,11 +45,7 @@ struct VideoInspector: View {
                 slider("Freeze length", freeze, Clip.freezeRange.lowerBound...20, { String(format: "%.1f s", $0) },
                        reset: 2, clip) { $0.freezeDuration = $1 }
             } else {
-                Picker("Speed", selection: Binding(
-                    get: { clip.speed },
-                    set: { speed in project.updateClip(clip.id, undoName: "Speed") { $0.speed = speed } })) {
-                    ForEach(Speed.presets, id: \.self) { Text(Speed.label($0)).tag($0) }
-                }
+                SpeedControls(clip: clip)
                 if !clip.isStill {
                     Toggle("Play backwards", isOn: Binding(
                         get: { clip.isReversed },

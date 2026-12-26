@@ -128,7 +128,7 @@ struct CaptionProjectTests {
         let asset = AVURLAsset(url: url)
         let duration = try await asset.load(.duration).seconds
         #expect(abs(duration - project.totalDuration.seconds) < 0.1)
-        #expect(try await asset.loadTracks(withMediaType: .video).count >= 1)
+        #expect(try await asset.loadTracks(withMediaType: .video).count == 1)
         #expect(try await asset.loadTracks(withMediaType: .audio).count >= 1)
 
         let subtitleTrack = try #require(try await asset.loadTracks(withMediaType: .subtitle).first)

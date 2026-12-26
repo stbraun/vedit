@@ -1,6 +1,6 @@
 # VEdit
 
-A video editor for macOS that runs entirely on your Mac. It joins movies and still pictures into one video. It trims and splits clips, corrects colour and sound, and adds titles, overlays, subtitles, voice-overs and background music. Nothing is uploaded: there are no accounts, no cloud services and no network access.
+A video editor for macOS that runs entirely on your Mac. It joins movies and still pictures into one video. It trims and splits clips, corrects colour and sound, and adds titles, overlays, subtitles, voice-overs and background music. Nothing is uploaded: there are no accounts and no cloud services. The only download is a macOS speech model for subtitles from speech, and only when you ask for it.
 
 ![VEdit icon](resrc/AppIcon.png)
 
@@ -10,6 +10,7 @@ A video editor for macOS that runs entirely on your Mac. It joins movies and sti
   - QuickTime (.mov) and MPEG-4 (.mp4, .m4v) movies.
   - Still pictures (JPEG, PNG, HEIC, TIFF, …), which become clips.
   - Drag and drop, File › Open, and the command line.
+  - A media bin with thumbnails: import files, drag them onto the timeline, keep unused ones with the project.
 - **Joining:**
   - Clips play one after another.
   - The output size and frame rate default to the largest clip; you can change both when exporting.
@@ -17,6 +18,9 @@ A video editor for macOS that runs entirely on your Mac. It joins movies and sti
 - **Editing:**
   - Trim with handles or to the playhead.
   - Split at the playhead, duplicate and reorder.
+  - Split at scene cuts found in the picture.
+  - Select several clips to move, delete or paste settings to them; copy and paste clip settings.
+  - J/K/L shuttle playback.
   - Mark in/out and ripple delete across clips.
   - Freeze frames and clips played backwards.
   - Snapping to clip edges, marks, the playhead and other items.
@@ -26,10 +30,14 @@ A video editor for macOS that runs entirely on your Mac. It joins movies and sti
   - Looks (Black & White, Sepia, Vivid, …) and 3D LUTs (.cube).
   - Crop, rotate and flip; fades from and to black.
   - Pan and zoom (Ken Burns) with presets and easing.
-  - Speed from 0.25× to 4×.
+  - Speed from 0.25× to 4×, constant or as a speed ramp with presets.
+  - Colour grading: lift, gamma and gain wheels and RGB curves.
+  - Scopes: histogram, waveform and vectorscope.
+  - Blur or pixelate faces (found automatically) and fixed regions.
   - Cross-dissolve and dip-to-black transitions.
 - **Sound:**
   - Per-clip volume, mute and fades, with waveforms in the timeline.
+  - Cleanup and EQ: low cut, three-band EQ, noise reduction and compression, with an "Enhance voice" preset.
   - Loudness normalization to -14, -16 or -23 LUFS.
   - Background music with volume, fades and looping.
   - Voice-overs recorded from the microphone or added from files, with ducking of the music (and optionally the clip sound).
@@ -39,9 +47,10 @@ A video editor for macOS that runs entirely on your Mac. It joins movies and sti
   - Position presets, size, opacity, frame, fades and stacking order.
   - The overlay's own sound, if you want it.
   - Keyframe animation of position, size and opacity.
-  - Green and blue screen keying with spill removal.
+  - Green and blue screen keying with spill removal, or background removal behind people without a green screen.
 - **Subtitles and chapters:**
   - Subtitles edited in the app or imported from SRT; SRT export.
+  - Subtitles from speech, recognised on the Mac (macOS speech models).
   - Burnt into the picture, or exported as a subtitle track viewers switch on and off.
   - Chapter markers, exported as the movie's chapter list.
 - **Projects:**
@@ -89,20 +98,22 @@ From the command line: `swift run VEdit a.mov b.mp4 photo.jpg` joins the files, 
 | Keys | Action |
 | --- | --- |
 | ⌘N / ⌘O / ⌘S / ⇧⌘S | New, open, save, save project as |
-| ⌘I / ⇧⌘M | Add clips / add background music |
+| ⌘I / ⇧⌘I / ⇧⌘M | Add clips / import media into the bin / add background music |
+| ⌥⌘A / ⌥⌘C / ⌥⌘V | Select all clips / copy / paste clip settings |
 | ⌘E / ⇧⌘E / ⌥⌘E | Export / export current frame / export animated GIF |
 | Space, ← →, ⇧← ⇧→, Home, End | Play/pause, frame step, 1 s jump, start, end |
+| J / K / L | Shuttle backwards / stop / forwards (again for faster) |
 | ⌥I / ⌥O | Trim start / end to playhead |
 | ⌘B / ⌘D / ⌥F | Split at playhead / duplicate clip / freeze frame |
 | I / O / ⌥X | Mark in / mark out / clear marks |
 | ⇧⌫ | Ripple delete the marked range |
-| ⌥⌘← / ⌥⌘→ | Move clip left / right |
+| ⌥⌘← / ⌥⌘→ | Move the selected clips left / right |
 | ⌘T / ⇧⌘O | Add title / overlay at playhead |
 | ⌥T / ⌥M | Add subtitle / chapter marker at playhead |
 | ⌥R | Start or stop recording a voice-over |
 | ⌫ | Remove the selected title, overlay, subtitle, voice-over or clip |
 | N | Snapping on or off |
-| ⌥⌘I | Show or hide the inspector |
+| ⌥⌘I / ⌥⌘S / ⌥⌘B | Show or hide the inspector / scopes / media bin |
 | ⌘? | VEdit Help |
 
 ## Project files
@@ -110,10 +121,11 @@ From the command line: `swift run VEdit a.mov b.mp4 photo.jpg` joins the files, 
 A `.veditproj` file is JSON (format version 1). It contains:
 
 - the clips in order, with trim ranges as exact time values;
-- picture, sound, speed and transition settings, including pan and zoom, freeze frames and reversed clips;
+- picture, sound, speed and transition settings, including pan and zoom, speed ramps, grading, blur, cleanup, freeze frames and reversed clips;
 - titles, overlays (with keyframes and keying), background music and normalization;
 - subtitles, chapters, voice-overs and ducking;
-- the output size and frame rate.
+- the output size and frame rate;
+- media bin files that aren't used on the timeline.
 
 Each media reference stores an absolute path and a path relative to the project file. When opening, VEdit looks for each file in this order:
 

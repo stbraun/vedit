@@ -143,13 +143,16 @@ struct ClipStripView: View {
                 if width > 60 { Text("analyzing…").font(.caption2).foregroundStyle(.secondary) }
             case .ready(let analysis, let gainDB):
                 let speed = clip.speed
-                let duration = range.duration.seconds / speed
+                let ramped = clip.speedRamp != nil
+                let duration = ramped ? clip.timelineDuration.seconds : range.duration.seconds / speed
                 let start = range.start.seconds
                 let gain = Double(AudioLevels.linear(gainDB))
                 let settings = clip.audio
+                let mapping = clip
                 WaveformView(
                     analysis: analysis, pixelsPerSecond: pixelsPerSecond,
-                    sourceTime: { start + $0 * speed },
+                    // Under a speed ramp, the source time follows the ramp.
+                    sourceTime: { ramped ? start + mapping.sourceOffset(atTimelineOffset: $0) : start + $0 * speed },
                     level: { gain * AudioLevels.fadeEnvelope(at: $0, duration: duration, settings: settings) })
                 if gainDB == nil, width > 60 {
                     Image(systemName: "speaker.slash.fill").font(.caption).foregroundStyle(.secondary)
@@ -177,7 +180,9 @@ struct ClipStripView: View {
                 if !clip.video.isNeutral {
                     Image(systemName: "camera.filters")
                 }
-                if clip.speed != 1, !clip.isFreezeFrame {
+                if clip.speedRamp != nil, !clip.isFreezeFrame {
+                    Image(systemName: "speedometer").foregroundStyle(.yellow)
+                } else if clip.speed != 1, !clip.isFreezeFrame {
                     Text(Speed.label(clip.speed)).foregroundStyle(.yellow)
                 }
                 Text(clip.name)

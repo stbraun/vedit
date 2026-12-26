@@ -7,6 +7,7 @@ struct SubtitleInspector: View {
     @Environment(EditorProject.self) private var project
     @Environment(PlayerController.self) private var player
     @FocusState private var editingField: Field?
+    @State private var isTranscribing = false
 
     private enum Field: Hashable {
         case subtitle
@@ -23,6 +24,7 @@ struct SubtitleInspector: View {
             chapterSection
         }
         .formStyle(.grouped)
+        .sheet(isPresented: $isTranscribing) { AutoSubtitlesSheet() }
         .onChange(of: editingField) { _, field in
             switch field {
             case .subtitle: project.registerUndo("Edit Subtitle")
@@ -39,7 +41,8 @@ struct SubtitleInspector: View {
     private var subtitleList: some View {
         Section("Subtitles") {
             if project.subtitles.isEmpty {
-                Text("Subtitles show dialogue at the bottom of the picture. Add them at the playhead or import an SRT file.")
+                Text("Subtitles show dialogue at the bottom of the picture. Add them at the playhead, import an SRT file, "
+                     + "or let VEdit write them from the speech (More › Subtitles from Speech…).")
                     .font(.caption).foregroundStyle(.secondary)
             }
             ForEach(project.subtitles) { subtitle in
@@ -64,6 +67,9 @@ struct SubtitleInspector: View {
                     .disabled(project.isEmpty)
                 Spacer()
                 Menu("More") {
+                    Button("Subtitles from Speech…") { isTranscribing = true }
+                        .disabled(project.isEmpty || project.activity != nil)
+                    Divider()
                     Button("Import SRT…") { importSRT() }
                         .disabled(project.isEmpty)
                     Button("Export SRT…") { exportSRT() }

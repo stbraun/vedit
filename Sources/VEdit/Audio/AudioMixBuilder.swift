@@ -6,6 +6,12 @@ import AVFoundation
 enum AudioMixBuilder {
     static func build(for sequence: JoinedSequence, project: ProjectSnapshot, analyses: AudioAnalysisStore) -> AVAudioMix? {
         var inputs: [CMPersistentTrackID: AVMutableAudioMixInputParameters] = [:]
+        // Cleanup (EQ, noise reduction, compression) per track, by time: clips share tracks.
+        var cleanups: [CMPersistentTrackID: [AudioCleanupSchedule.Entry]] = [:]
+        func addCleanup(_ cleanup: AudioCleanup?, track: CMPersistentTrackID, range: CMTimeRange) {
+            guard let cleanup, !cleanup.isNeutral else { return }
+            cleanups[track, default: []].append(.init(start: range.start.seconds, end: range.end.seconds, cleanup: cleanup))
+        }
         func input(for trackID: CMPersistentTrackID) -> AVMutableAudioMixInputParameters {
             if let existing = inputs[trackID] { return existing }
             let created = AVMutableAudioMixInputParameters()
@@ -54,6 +60,7 @@ enum AudioMixBuilder {
                 duration - fadeOut, duration - overlapOut, duration - overlapOut / 2, duration,
             ] + ducked.breakpoints
             emit(envelope, over: segment.timeRange, breakpoints: breakpoints, to: input(for: trackID))
+            addCleanup(settings.cleanup, track: trackID, range: segment.timeRange)
         }
 
         if let trackID = sequence.musicTrackID, let coverage = sequence.musicCoverage, let music = project.music {
@@ -68,6 +75,7 @@ enum AudioMixBuilder {
             emit({ level * AudioLevels.fadeEnvelope(at: $0, duration: duration, settings: settings) * ducked.factor($0) },
                  over: coverage, breakpoints: [0, fadeIn, duration - fadeOut, duration] + ducked.breakpoints,
                  to: input(for: trackID))
+            addCleanup(settings.cleanup, track: trackID, range: coverage)
         }
 
         for placement in sequence.overlayPlacements {
@@ -84,6 +92,7 @@ enum AudioMixBuilder {
             emit({ level * AudioLevels.fadeEnvelope(at: $0, duration: duration, settings: settings) * ducked.factor($0) },
                  over: placement.timeRange, breakpoints: [0, fadeIn, duration - fadeOut, duration] + ducked.breakpoints,
                  to: input(for: trackID))
+            addCleanup(settings.cleanup, track: trackID, range: placement.timeRange)
         }
 
         for placement in sequence.voiceOverPlacements {
@@ -97,6 +106,11 @@ enum AudioMixBuilder {
             emit({ level * AudioLevels.fadeEnvelope(at: $0, duration: duration, settings: settings) },
                  over: placement.timeRange, breakpoints: [0, fadeIn, duration - fadeOut, duration],
                  to: input(for: placement.audioTrackID))
+            addCleanup(settings.cleanup, track: placement.audioTrackID, range: placement.timeRange)
+        }
+
+        for (trackID, entries) in cleanups {
+            input(for: trackID).audioTapProcessor = AudioCleanupTap.make(AudioCleanupSchedule(entries: entries))
         }
 
         guard !inputs.isEmpty else { return nil }
