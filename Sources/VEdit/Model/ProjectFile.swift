@@ -19,6 +19,11 @@ struct ProjectFile: Codable {
     var overlays: [OverlayEntry]
     var outputSize: OutputSize?
     var outputFrameRate: Double?
+    /// Subtitles and chapters (added in 0.2; missing in older files).
+    var captions: Captions?
+    /// Voice-overs and ducking (added in 0.2).
+    var voiceOvers: [VoiceOverEntry]?
+    var ducking: Ducking?
 
     static func isProjectFile(_ url: URL) -> Bool {
         url.pathExtension.lowercased() == fileExtension
@@ -80,6 +85,9 @@ struct ProjectFile: Codable {
         var video: VideoSettings
         var speed: Double
         var transition: Transition?
+        /// Plays backwards; `sourceStart` is then in the reversed copy's time (0 = the source's end).
+        var reversed: Bool?
+        var freezeDuration: Double?
 
         init(_ clip: Clip, projectDirectory: URL?) {
             media = MediaReference(clip.url, projectDirectory: projectDirectory)
@@ -89,6 +97,8 @@ struct ProjectFile: Codable {
             video = clip.video
             speed = clip.speed
             transition = clip.transition
+            reversed = clip.isReversed ? true : nil
+            freezeDuration = clip.freezeDuration
         }
 
         /// Applies the saved edit to a freshly loaded clip, kept inside its (possibly changed) source.
@@ -100,6 +110,7 @@ struct ProjectFile: Codable {
             clip.video = video
             clip.speed = min(max(speed, Speed.range.lowerBound), Speed.range.upperBound)
             clip.transition = transition
+            clip.freezeDuration = freezeDuration.map { min(max($0, Clip.freezeRange.lowerBound), Clip.freezeRange.upperBound) }
         }
     }
 
@@ -107,6 +118,15 @@ struct ProjectFile: Codable {
         var media: MediaReference
         var audio: AudioSettings
         var loops: Bool
+    }
+
+    struct VoiceOverEntry: Codable {
+        var id: UUID
+        var media: MediaReference
+        var start: Double
+        var sourceStart: Time
+        var sourceDuration: Time
+        var audio: AudioSettings
     }
 
     struct OverlayEntry: Codable {

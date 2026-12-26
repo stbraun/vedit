@@ -41,6 +41,7 @@ printf 'APPL????' > "$app/Contents/PkgInfo"
 
 identity=${VEDIT_SIGN_IDENTITY:--}
 [ "$identity" = "-" ] && echo "Signing ad hoc (set VEDIT_SIGN_IDENTITY to sign with a certificate)"
-codesign --force --sign "$identity" --options runtime --timestamp=none "$app"
+codesign --force --sign "$identity" --options runtime --timestamp=none \
+    --entitlements "$root/Packaging/VEdit.entitlements" "$app"
 codesign --verify --strict --verbose=1 "$app"
 echo "Built $app"

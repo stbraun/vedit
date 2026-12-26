@@ -18,6 +18,10 @@ struct VideoSettings: Equatable, Sendable, Codable {
     /// Fade from black at the start / to black at the end, in seconds of timeline time.
     var fadeIn: Double = 0
     var fadeOut: Double = 0
+    /// Ken Burns: pan and zoom across the clip's picture over its duration.
+    var motion: Motion?
+    /// Only for overlays: makes a coloured background (green or blue screen) transparent.
+    var chromaKey: ChromaKey?
 
     static let maxFade: Double = 10
 
@@ -178,6 +182,150 @@ struct Transition: Equatable, Sendable, Codable {
     var duration: Double = 1
 
     static let durationRange: ClosedRange<Double> = 0.1...3
+}
+
+/// Ken Burns: the visible part of the clip's picture moves from `start` to `end` over the clip.
+/// A framing zooms into the picture as it appears in the output (after fit or fill).
+struct Motion: Equatable, Sendable, Codable {
+    struct Framing: Equatable, Sendable, Codable {
+        /// 1 shows the whole frame, 2 half its width and height.
+        var zoom = 1.0
+        /// Centre of the visible part, as fractions of the frame (0,0 = top left).
+        var centerX = 0.5
+        var centerY = 0.5
+
+        /// The centre moved so the visible part stays inside the frame.
+        var clamped: Framing {
+            let zoom = min(max(zoom, Motion.zoomRange.lowerBound), Motion.zoomRange.upperBound)
+            let half = 0.5 / zoom
+            return Framing(zoom: zoom, centerX: min(max(centerX, half), 1 - half), centerY: min(max(centerY, half), 1 - half))
+        }
+    }
+
+    var start = Framing()
+    var end = Framing(zoom: 1.3)
+    /// Ease in and out instead of moving at a constant pace.
+    var isSmooth = true
+
+    static let zoomRange: ClosedRange<Double> = 1...4
+
+    /// The framing `progress` (0...1) through the clip.
+    func framing(at progress: Double) -> Framing {
+        var p = min(max(progress, 0), 1)
+        if isSmooth { p = p * p * (3 - 2 * p) }
+        let a = start.clamped, b = end.clamped
+        // Zoom changes geometrically, so zooming in looks steady.
+        let zoom = a.zoom * pow(b.zoom / a.zoom, p)
+        return Framing(zoom: zoom, centerX: a.centerX + (b.centerX - a.centerX) * p,
+                       centerY: a.centerY + (b.centerY - a.centerY) * p).clamped
+    }
+
+    enum Preset: String, CaseIterable, Identifiable {
+        case zoomIn, zoomOut, panLeft, panRight, panUp, panDown
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .zoomIn: "Zoom In"
+            case .zoomOut: "Zoom Out"
+            case .panLeft: "Pan Left"
+            case .panRight: "Pan Right"
+            case .panUp: "Pan Up"
+            case .panDown: "Pan Down"
+            }
+        }
+    }
+
+    init(start: Framing = Framing(), end: Framing = Framing(zoom: 1.3), isSmooth: Bool = true) {
+        self.start = start
+        self.end = end
+        self.isSmooth = isSmooth
+    }
+
+    init(_ preset: Preset) {
+        let zoom = 1.3, edge = 0.5 / zoom
+        switch preset {
+        case .zoomIn: self.init(start: Framing(), end: Framing(zoom: zoom))
+        case .zoomOut: self.init(start: Framing(zoom: zoom), end: Framing())
+        // "Pan left": the view travels to the left across the picture.
+        case .panLeft: self.init(start: Framing(zoom: zoom, centerX: 1 - edge), end: Framing(zoom: zoom, centerX: edge))
+        case .panRight: self.init(start: Framing(zoom: zoom, centerX: edge), end: Framing(zoom: zoom, centerX: 1 - edge))
+        case .panUp: self.init(start: Framing(zoom: zoom, centerY: 1 - edge), end: Framing(zoom: zoom, centerY: edge))
+        case .panDown: self.init(start: Framing(zoom: zoom, centerY: edge), end: Framing(zoom: zoom, centerY: 1 - edge))
+        }
+    }
+}
+
+/// Keys out a coloured background: colours near `color`'s hue become transparent.
+struct ChromaKey: Hashable, Sendable, Codable {
+    enum KeyColor: String, CaseIterable, Identifiable, Sendable, Codable {
+        case green, blue
+        var id: String { rawValue }
+        var title: String { self == .green ? "Green" : "Blue" }
+        /// Hue in degrees.
+        var hue: Double { self == .green ? 120 : 225 }
+    }
+
+    var color: KeyColor = .green
+    /// 0...1: how far from the key colour's hue colours are still removed.
+    var tolerance = 0.4
+    /// 0...1: width of the soft edge between removed and kept colours.
+    var softness = 0.3
+    /// 0...1: how much of the key colour's tint is taken out of the remaining picture (spill).
+    var spillSuppression = 0.6
+
+    /// Hue distance (degrees) up to which a colour is fully removed, and where it is fully kept.
+    var hueLimits: (inner: Double, outer: Double) {
+        let inner = 15 + min(max(tolerance, 0), 1) * 50
+        return (inner, inner + 5 + min(max(softness, 0), 1) * 40)
+    }
+
+    /// The colour cube (RGBA float32, premultiplied, red varying fastest) that applies the key.
+    func cubeData(dimension n: Int) -> Data {
+        var values = [Float](repeating: 0, count: n * n * n * 4)
+        let (inner, outer) = hueLimits
+        let spill = min(max(spillSuppression, 0), 1)
+        func smoothstep(_ a: Double, _ b: Double, _ x: Double) -> Double {
+            let t = min(max((x - a) / (b - a), 0), 1)
+            return t * t * (3 - 2 * t)
+        }
+        for b in 0..<n {
+            for g in 0..<n {
+                for r in 0..<n {
+                    var red = Double(r) / Double(n - 1), green = Double(g) / Double(n - 1), blue = Double(b) / Double(n - 1)
+                    let maxC = max(red, green, blue), minC = min(red, green, blue), chroma = maxC - minC
+                    var hue = 0.0
+                    if chroma > 0 {
+                        if maxC == red { hue = 60 * ((green - blue) / chroma).truncatingRemainder(dividingBy: 6) }
+                        else if maxC == green { hue = 60 * ((blue - red) / chroma + 2) }
+                        else { hue = 60 * ((red - green) / chroma + 4) }
+                    }
+                    if hue < 0 { hue += 360 }
+                    var distance = abs(hue - color.hue).truncatingRemainder(dividingBy: 360)
+                    if distance > 180 { distance = 360 - distance }
+                    let saturation = maxC > 0 ? chroma / maxC : 0
+                    // Greys, whites and near-black stay; strong colours near the key hue go.
+                    let removal = (1 - smoothstep(inner, outer, distance)) * smoothstep(0.12, 0.3, saturation)
+                        * smoothstep(0.08, 0.2, maxC)
+                    let alpha = 1 - removal
+                    // Spill: limit the key channel to the larger of the other two.
+                    if color == .green {
+                        let limit = max(red, blue)
+                        if green > limit { green -= (green - limit) * spill }
+                    } else {
+                        let limit = max(red, green)
+                        if blue > limit { blue -= (blue - limit) * spill }
+                    }
+                    if alpha <= 0 { red = 0; green = 0; blue = 0 }
+                    let offset = ((b * n + g) * n + r) * 4
+                    values[offset] = Float(red * alpha)
+                    values[offset + 1] = Float(green * alpha)
+                    values[offset + 2] = Float(blue * alpha)
+                    values[offset + 3] = Float(alpha)
+                }
+            }
+        }
+        return values.withUnsafeBufferPointer { Data(buffer: $0) }
+    }
 }
 
 /// Speed choices offered in the inspector.

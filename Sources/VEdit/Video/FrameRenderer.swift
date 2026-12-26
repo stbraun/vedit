@@ -2,6 +2,7 @@ import CoreImage
 import CoreImage.CIFilterBuiltins
 import CoreText
 import Foundation
+import Synchronization
 
 /// What the renderer needs to draw one clip's picture at a given time.
 struct ClipRender: Sendable {
@@ -37,7 +38,10 @@ enum FrameRenderer {
                               flipHorizontal: clip.video.flipHorizontal, flipVertical: clip.video.flipVertical)
         image = adjustColor(image, clip.video.color)
         image = applyLook(image, look: clip.video.look, lut: clip.video.lut, intensity: clip.video.lookIntensity)
-        image = place(image, in: renderSize, mode: clip.video.fit)
+        let framing = clip.video.motion.map { motion in
+            motion.framing(at: clip.timelineDuration > 0 ? (time - clip.timelineStart) / clip.timelineDuration : 0)
+        }
+        image = place(image, in: renderSize, mode: clip.video.fit, framing: framing)
         let fade = fadeLevel(at: time - clip.timelineStart, duration: clip.timelineDuration,
                              fadeIn: clip.video.fadeIn, fadeOut: clip.video.fadeOut)
         return fade < 1 ? scaleBrightness(image, by: fade) : image
@@ -46,14 +50,15 @@ enum FrameRenderer {
     /// An overlay's picture placed in the output frame (transparent elsewhere), or nil when it is
     /// invisible at `time`. Alpha in the source (a PNG logo) is kept.
     static func processOverlay(_ source: CIImage, overlay: OverlayRender, renderSize: CGSize, time: Double) -> CIImage? {
-        let layout = overlay.layout
         guard time >= overlay.start - 1e-6, time < overlay.start + overlay.duration else { return nil }
+        let layout = overlay.layout.resolved(at: time - overlay.start)
         let opacity = layout.opacity(at: time - overlay.start, duration: overlay.duration)
         guard opacity > 0 else { return nil }
         var image = orient(source, transform: overlay.sourceTransform)
         image = crop(image, overlay.video.crop)
         image = rotateAndFlip(image, rotation: overlay.video.rotation,
                               flipHorizontal: overlay.video.flipHorizontal, flipVertical: overlay.video.flipVertical)
+        if let key = overlay.video.chromaKey { image = applyChromaKey(image, key) }
         image = adjustColor(image, overlay.video.color)
         image = applyLook(image, look: overlay.video.look, lut: overlay.video.lut, intensity: overlay.video.lookIntensity)
         guard image.extent.width > 0, image.extent.height > 0 else { return nil }
@@ -197,13 +202,15 @@ enum FrameRenderer {
     }
 
     /// Scales and centres `image` into an output of `renderSize` over black: `fit` shows all of
-    /// it (letterboxing), `fill` covers the output (cropping).
-    static func place(_ image: CIImage, in renderSize: CGSize, mode: FitMode) -> CIImage {
+    /// it (letterboxing), `fill` covers the output (cropping). A `framing` (Ken Burns) then zooms
+    /// into that frame; both are applied in one step, so zooming uses the source's full resolution.
+    static func place(_ image: CIImage, in renderSize: CGSize, mode: FitMode, framing: Motion.Framing? = nil) -> CIImage {
         let output = CGRect(origin: .zero, size: renderSize)
         let black = CIImage(color: .black).cropped(to: output)
         let size = image.extent.size
         guard size.width > 0, size.height > 0 else { return black }
-        let transform = placement(of: size, in: renderSize, mode: mode)
+        var transform = placement(of: size, in: renderSize, mode: mode)
+        if let framing { transform = transform.concatenating(zoomTransform(framing.clamped, renderSize: renderSize)) }
         let placed = image.transformed(by: transform, highQualityDownsample: true)
         return placed.composited(over: black).cropped(to: output)
     }
@@ -214,6 +221,36 @@ enum FrameRenderer {
         return CGAffineTransform(scaleX: scale, y: scale)
             .concatenating(CGAffineTransform(translationX: (renderSize.width - size.width * scale) / 2,
                                              y: (renderSize.height - size.height * scale) / 2))
+    }
+
+    /// Zooms the output frame into `framing`: its centre moves to the frame's centre, scaled by its zoom.
+    static func zoomTransform(_ framing: Motion.Framing, renderSize: CGSize) -> CGAffineTransform {
+        let w = renderSize.width, h = renderSize.height
+        // Framing y counts from the top; Core Image's from the bottom.
+        return CGAffineTransform(translationX: -framing.centerX * w, y: -(1 - framing.centerY) * h)
+            .concatenating(CGAffineTransform(scaleX: framing.zoom, y: framing.zoom))
+            .concatenating(CGAffineTransform(translationX: w / 2, y: h / 2))
+    }
+
+    /// Colour cubes per key setting; building one takes a few milliseconds.
+    private static let keyCubes = Mutex<[ChromaKey: Data]>([:])
+    static let keyCubeDimension = 48
+
+    /// Makes the key colour transparent (premultiplied alpha) and takes its spill out of the rest.
+    static func applyChromaKey(_ image: CIImage, _ key: ChromaKey) -> CIImage {
+        let data = keyCubes.withLock { cubes in
+            if let data = cubes[key] { return data }
+            let data = key.cubeData(dimension: keyCubeDimension)
+            if cubes.count > 16 { cubes.removeAll() }
+            cubes[key] = data
+            return data
+        }
+        let filter = CIFilter.colorCubeWithColorSpace()
+        filter.inputImage = image
+        filter.cubeDimension = Float(keyCubeDimension)
+        filter.cubeData = data
+        filter.colorSpace = CGColorSpace(name: CGColorSpace.itur_709)
+        return (filter.outputImage ?? image).cropped(to: image.extent)
     }
 
     /// Level of a fade from/to black at `time` seconds into a clip of `duration`.

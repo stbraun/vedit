@@ -1,7 +1,8 @@
 import CoreMedia
 import SwiftUI
 
-/// Side panel for audio: the selected clip's levels, loudness normalization, and the music track.
+/// Side panel for audio: the selected clip's levels, loudness normalization, the music track,
+/// voice-overs and ducking.
 struct AudioInspector: View {
     @Environment(EditorProject.self) private var project
 
@@ -10,6 +11,7 @@ struct AudioInspector: View {
             clipSection
             normalizationSection
             musicSection
+            VoiceOverSections()
         }
         .formStyle(.grouped)
     }
@@ -20,7 +22,7 @@ struct AudioInspector: View {
     private var clipSection: some View {
         Section {
             if let clip = project.selectedClip {
-                if clip.hasAudio {
+                if clip.playsAudio {
                     AudioControls(
                         settings: clip.audio,
                         maxFade: min(AudioSettings.maxFade, clip.timelineDuration.seconds / 2),
@@ -31,6 +33,10 @@ struct AudioInspector: View {
                                           normalizationDB: project.normalizationGainDB(for: clip)))
                             .foregroundStyle(.secondary)
                     }
+                } else if clip.isFreezeFrame {
+                    Text("A freeze frame has no sound.").foregroundStyle(.secondary)
+                } else if clip.isReversed, clip.hasAudio {
+                    Text("A clip playing backwards has no sound.").foregroundStyle(.secondary)
                 } else {
                     Text("This clip has no sound.").foregroundStyle(.secondary)
                 }
@@ -104,7 +110,7 @@ struct AudioInspector: View {
                     Button("Remove", role: .destructive) { project.removeMusic() }
                 }
             } else {
-                Text("Add a music or voice-over file. It plays from the start and is cut at the end of the video.")
+                Text("Add a music file. It plays from the start and is cut at the end of the video.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Button("Add Music…") { project.requestImport(.music) }

@@ -20,6 +20,7 @@ struct InspectorView: View {
             case .audio: AudioInspector()
             case .text: TextInspector()
             case .overlays: OverlayInspector()
+            case .subtitles: SubtitleInspector()
             }
         }
     }
