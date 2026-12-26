@@ -17,41 +17,52 @@ Quick facts
 Modules (Sources/VEdit/)
 - `Model/`:
   - `EditorProject` (@MainActor @Observable): the clips, selection, undo,
-    marks, titles, overlays, music, and project save/open. `AppDelegate` owns it
-    together with `PlayerController`.
-  - `Clip`, `StillImage` (pictures become cached ProRes 4444 movies).
+    marks, titles, overlays, music, captions (subtitles, chapters), voice-overs
+    and ducking, and project save/open. `AppDelegate` owns it together with
+    `PlayerController`, `RecentProjects`, `Autosaver` and `VoiceOverRecorder`.
+  - `Clip`, `StillImage` (pictures become cached ProRes 4444 movies),
+    `ReversedMovie` (clips played backwards use a cached reversed copy).
+  - `Subtitles` (`Subtitle`, `Chapter`, `Captions`, SRT), `MovieTextTracks`
+    (adds subtitle and chapter tracks after export), `FrameExporter`
+    (frames, GIF), `ProjectHistory` (Open Recent, autosave).
   - `TimelineLayout`: segments with transition overlaps and speed.
   - `SequenceBuilder`: `AVMutableComposition`. Clips alternate on A/B tracks;
-    each overlay gets its own video track, plus an audio track if it has sound.
+    each overlay gets its own video track, plus an audio track if it has sound;
+    each voice-over gets an audio track.
   - `OutputFormat`, `Exporter` (presets and container), `ProjectFile` (Codable JSON).
 - `Video/`:
   - `VideoCompositor` (a custom `AVVideoCompositing`) with `CompositionInstruction`.
   - `FrameRenderer` (Core Image). Draw order: main picture, then overlays
     (`processOverlay`), then titles.
-  - `VideoSettings` (colour, looks, `ColorCube` LUTs, transitions, titles) and `Overlay`.
+  - `VideoSettings` (colour, looks, `ColorCube` LUTs, transitions, titles, Ken
+    Burns `Motion`, `ChromaKey`) and `Overlay` (layout with keyframes).
 - `Audio/`:
   - `AudioMixBuilder`: explicit volume ramps for gain, fades, normalization,
-    music and overlay sound.
+    music, overlay sound, voice-overs and ducking.
+  - `VoiceOver` (`VoiceOver`, `Ducking`, `VoiceOverRecorder`).
   - `AudioAnalysis` and `AudioAnalysisStore`: loudness and waveform, run on an
     `OperationQueue` with at most 2 at a time.
 - `Playback/PlayerController`: `AVPlayer` wrapper.
-- `Timeline/`: `TimelineView` (lanes for clips, titles, overlays, music;
-  generic `LaneItem`/`LaneDrag`), `ClipStripView`, `ThumbnailGenerator`,
-  `TimeRulerView`, `TrimPreview`.
-- `Views/`: `ContentView`, the inspectors (Video, Audio, Text, Overlays), `ExportSheet`,
+- `Timeline/`: `TimelineView` (lanes for clips, titles, overlays, voice-overs,
+  subtitles, music, chapter flags; generic `LaneItem`/`LaneDrag`), `Snapping`,
+  `ClipStripView`, `ThumbnailGenerator`, `TimeRulerView`, `TrimPreview`.
+- `Views/`: `ContentView`, the inspectors (Video, Audio, Text, Overlays,
+  Subtitles), `ExportSheet`, `FrameExportViews` (current frame, GIF),
   `ProjectDocument` (save, the prompt for unsaved changes, `WindowDocumentState.CloseGuard`).
 - `Help/`: `HelpView`, `HelpContent` (topics and shortcut table) and `AboutPanel`.
   `Util/`: `Timecode` and `Version` (`VEditVersion`).
 
 Rebuild keys (EditorProject)
-- `sequenceKey` changes (clips, trims, speed, transitions, music, overlay
-  timing): rebuild the player item.
-- `audioKey` changes (volume, fades, normalization, overlay sound): swap the
-  audio mix only.
-- `videoKey` changes (picture settings, titles, overlay layout): swap the video
-  composition only.
-- A new setting must go into the right key, the undo snapshot (`ProjectSnapshot`),
-  `ProjectFile`, and `hasAudioChanges`/`hasVideoChanges` (these block passthrough export).
+- `sequenceKey` changes (clips, trims, speed, transitions, music, overlay and
+  voice-over timing, reversed media, freeze lengths): rebuild the player item.
+- `audioKey` changes (volume, fades, normalization, overlay and voice-over
+  sound, ducking): swap the audio mix only.
+- `videoKey` changes (picture settings, titles, burnt-in subtitles, overlay
+  layout): swap the video composition only.
+- A new setting must go into the right key, the undo snapshot (`Snapshot` in
+  `EditorProject`), `ProjectSnapshot`, `ProjectFile` (as an Optional, so older
+  files still open), and `hasAudioChanges`/`hasVideoChanges` (these block
+  passthrough export). Soft subtitles and chapters don't block it.
 
 Conventions
 - Never block Swift's cooperative pool or park GCD threads (semaphores starved
@@ -72,7 +83,11 @@ Conventions
   A stored Bool crashed the one that draws the green button's window menu, so
   holding the button hung.
   Command-line files are opened in `applicationDidFinishLaunching`, Finder opens
-  through `.onOpenURL`.
+  through `.onOpenURL`. Own keys (`recentProjects`, `timelineSnapping`, export
+  and GIF choices) may be stored.
+- Microphone: `NSMicrophoneUsageDescription` in `Packaging/Info.plist` and
+  `Packaging/VEdit.entitlements` (audio input under the hardened runtime,
+  used by `scripts/build_app.sh`).
 - When menus, shortcuts or features change, update `Help/HelpContent.swift` and
   the README shortcut table. `VersionTests` checks that shortcut keys are unique.
 - Copyright: `VEditVersion.copyright` = `Packaging/Info.plist` =
@@ -81,7 +96,7 @@ Conventions
 - Keep `.vscode/` and `.claude/settings.local.json` out of git.
 
 Testing
-- `make test`. Swift Testing, about 150 tests, about 30 s in parallel. Fixtures
+- `make test`. Swift Testing, about 200 tests, about 35 s in parallel. Fixtures
   are created by `scripts/make-sample.sh` (ffmpeg) in `Samples/` (git-ignored);
   see `Tests/VEditTests/Fixtures.swift`.
 - After a `timeout` kill: `pkill -f swiftpm-testing-helper`. Output is buffered

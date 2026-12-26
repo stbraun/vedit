@@ -87,13 +87,14 @@ final class Exporter {
     }
 
     func start(_ project: ProjectSnapshot, analyses: AudioAnalysisStore, format: OutputFormat,
-               preset: ExportPreset, container: ExportContainer = .mov, to url: URL) {
+               preset: ExportPreset, container: ExportContainer = .mov, extras: MovieExtras = MovieExtras(),
+               to url: URL) {
         task?.cancel()
         state = .exporting(progress: 0)
         task = Task {
             do {
                 try await Self.export(project, analyses: analyses, format: format, preset: preset,
-                                      container: container, to: url) { [weak self] progress in
+                                      container: container, extras: extras, to: url) { [weak self] progress in
                     self?.state = .exporting(progress: progress)
                 }
                 state = .finished(url)
@@ -128,7 +129,8 @@ final class Exporter {
     /// it to `url`, replacing any existing file. Waits for loudness analysis if normalization is on.
     static func export(
         _ project: ProjectSnapshot, analyses: AudioAnalysisStore = AudioAnalysisStore(),
-        format: OutputFormat? = nil, preset: ExportPreset, container: ExportContainer = .mov, to url: URL,
+        format: OutputFormat? = nil, preset: ExportPreset, container: ExportContainer = .mov,
+        extras: MovieExtras = MovieExtras(), to url: URL,
         progress: @escaping @MainActor (Double) -> Void = { _ in }
     ) async throws {
         guard preset.supports(container) else { throw ExportError.unsupportedContainer(container) }
@@ -157,14 +159,20 @@ final class Exporter {
             try FileManager.default.removeItem(at: url)
         }
 
+        // Adding subtitles and chapters rewrites the file afterwards: the last few percent.
+        let share = extras.isEmpty ? 1.0 : 0.95
         let states = session.states(updateInterval: 0.1)
         let monitor = Task { @MainActor in
             for await state in states {
-                if case .exporting(let p) = state { progress(p.fractionCompleted) }
+                if case .exporting(let p) = state { progress(p.fractionCompleted * share) }
             }
         }
         defer { monitor.cancel() }
         try await session.export(to: url, as: container.fileType)
+        monitor.cancel()
+        if !extras.isEmpty {
+            try await MovieTextTracks.add(extras, to: url, fileType: container.fileType)
+        }
         progress(1)
     }
 }

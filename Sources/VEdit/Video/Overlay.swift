@@ -14,6 +14,9 @@ struct OverlayLayout: Hashable, Sendable, Codable {
     var fadeOut = 0.0
     /// A thin white frame around the overlay (for picture-in-picture).
     var border = false
+    /// Position, size and opacity at moments of the overlay (seconds from its start). With
+    /// keyframes these values are animated between them; without, the fixed values above apply.
+    var keyframes: [OverlayKeyframe]?
 
     static let widthRange: ClosedRange<Double> = 0.05...1
     /// Distance of the corner presets from the edges, as a fraction of the output height.
@@ -67,9 +70,123 @@ struct OverlayLayout: Hashable, Sendable, Codable {
         }
     }
 
-    /// 0…1 opacity `time` seconds into an overlay of `duration`, fades included.
+    /// 0…1 opacity `time` seconds into an overlay of `duration`, keyframes and fades included.
     func opacity(at time: Double, duration: Double) -> Double {
-        opacity * FrameRenderer.fadeLevel(at: time, duration: duration, fadeIn: fadeIn, fadeOut: fadeOut)
+        values(at: time).opacity * FrameRenderer.fadeLevel(at: time, duration: duration, fadeIn: fadeIn, fadeOut: fadeOut)
+    }
+
+    // MARK: Keyframes
+
+    var isAnimated: Bool { !(keyframes ?? []).isEmpty }
+
+    /// The fixed values as a keyframe at `time`.
+    private func baseValues(at time: Double) -> OverlayKeyframe {
+        OverlayKeyframe(time: time, centerX: centerX, centerY: centerY, width: width, opacity: opacity)
+    }
+
+    /// Position, size and opacity `time` seconds into the overlay: interpolated (eased) between
+    /// the keyframes around it, held before the first and after the last.
+    func values(at time: Double) -> OverlayKeyframe {
+        guard let frames = keyframes, let first = frames.first, let last = frames.last else { return baseValues(at: time) }
+        if time <= first.time { return first.at(time) }
+        if time >= last.time { return last.at(time) }
+        let index = frames.firstIndex { $0.time > time } ?? frames.count - 1
+        let a = frames[index - 1], b = frames[index]
+        var p = b.time > a.time ? (time - a.time) / (b.time - a.time) : 1
+        p = p * p * (3 - 2 * p)
+        func mix(_ x: Double, _ y: Double) -> Double { x + (y - x) * p }
+        return OverlayKeyframe(time: time, centerX: mix(a.centerX, b.centerX), centerY: mix(a.centerY, b.centerY),
+                               width: mix(a.width, b.width), opacity: mix(a.opacity, b.opacity))
+    }
+
+    /// The layout as it is `time` seconds into the overlay (keyframed values filled in).
+    func resolved(at time: Double) -> OverlayLayout {
+        guard isAnimated else { return self }
+        var layout = self
+        let current = values(at: time)
+        layout.centerX = current.centerX
+        layout.centerY = current.centerY
+        layout.width = current.width
+        layout.opacity = current.opacity
+        return layout
+    }
+
+    /// The keyframe within `tolerance` seconds of `time`, if any.
+    func keyframeIndex(near time: Double, tolerance: Double) -> Int? {
+        guard let frames = keyframes else { return nil }
+        return frames.indices.min { abs(frames[$0].time - time) < abs(frames[$1].time - time) }
+            .flatMap { abs(frames[$0].time - time) <= tolerance ? $0 : nil }
+    }
+
+    /// Changes position, size or opacity as seen at `time`. Without keyframes the fixed values
+    /// change; with keyframes the one at `time` does, and one is added there if there is none.
+    mutating func update(at time: Double, tolerance: Double, _ change: (inout OverlayKeyframe) -> Void) {
+        guard isAnimated else {
+            var values = baseValues(at: time)
+            change(&values)
+            centerX = values.centerX
+            centerY = values.centerY
+            width = values.width
+            opacity = values.opacity
+            return
+        }
+        if let index = keyframeIndex(near: time, tolerance: tolerance) {
+            change(&keyframes![index])
+        } else {
+            var frame = values(at: time)
+            change(&frame)
+            keyframes!.append(frame)
+            keyframes!.sort { $0.time < $1.time }
+        }
+    }
+
+    /// Adds a keyframe at `time` holding the values seen there (replacing one within `tolerance`).
+    mutating func addKeyframe(at time: Double, tolerance: Double) {
+        let frame = values(at: time)
+        var frames = keyframes ?? []
+        frames.removeAll { abs($0.time - time) <= tolerance }
+        frames.append(frame)
+        keyframes = frames.sorted { $0.time < $1.time }
+    }
+
+    /// Removes a keyframe; when the last one goes, its values become the fixed values.
+    mutating func removeKeyframe(at index: Int) {
+        guard var frames = keyframes, frames.indices.contains(index) else { return }
+        let removed = frames.remove(at: index)
+        if frames.isEmpty {
+            centerX = removed.centerX
+            centerY = removed.centerY
+            width = removed.width
+            opacity = removed.opacity
+            keyframes = nil
+        } else {
+            keyframes = frames
+        }
+    }
+
+    /// Removes all keyframes, keeping the values seen at `time`.
+    mutating func removeAllKeyframes(keepingValuesAt time: Double) {
+        let current = values(at: time)
+        centerX = current.centerX
+        centerY = current.centerY
+        width = current.width
+        opacity = current.opacity
+        keyframes = nil
+    }
+}
+
+/// An overlay's position, size and opacity at one moment (seconds from the overlay's start).
+struct OverlayKeyframe: Hashable, Sendable, Codable {
+    var time: Double
+    var centerX: Double
+    var centerY: Double
+    var width: Double
+    var opacity: Double
+
+    func at(_ time: Double) -> OverlayKeyframe {
+        var copy = self
+        copy.time = time
+        return copy
     }
 }
 

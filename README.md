@@ -1,6 +1,6 @@
 # VEdit
 
-A video editor for macOS that runs entirely on your Mac. It joins movies and still pictures into one video. It trims and splits clips, corrects colour and sound, and adds titles, overlays and background music. Nothing is uploaded: there are no accounts, no cloud services and no network access.
+A video editor for macOS that runs entirely on your Mac. It joins movies and still pictures into one video. It trims and splits clips, corrects colour and sound, and adds titles, overlays, subtitles, voice-overs and background music. Nothing is uploaded: there are no accounts, no cloud services and no network access.
 
 ![VEdit icon](resrc/AppIcon.png)
 
@@ -18,29 +18,42 @@ A video editor for macOS that runs entirely on your Mac. It joins movies and sti
   - Trim with handles or to the playhead.
   - Split at the playhead, duplicate and reorder.
   - Mark in/out and ripple delete across clips.
+  - Freeze frames and clips played backwards.
+  - Snapping to clip edges, marks, the playhead and other items.
   - Unlimited undo.
 - **Picture:**
   - Exposure, contrast, saturation, temperature and tint.
   - Looks (Black & White, Sepia, Vivid, …) and 3D LUTs (.cube).
   - Crop, rotate and flip; fades from and to black.
+  - Pan and zoom (Ken Burns) with presets and easing.
   - Speed from 0.25× to 4×.
   - Cross-dissolve and dip-to-black transitions.
 - **Sound:**
   - Per-clip volume, mute and fades, with waveforms in the timeline.
   - Loudness normalization to -14, -16 or -23 LUFS.
   - Background music with volume, fades and looping.
+  - Voice-overs recorded from the microphone or added from files, with ducking of the music (and optionally the clip sound).
 - **Titles:** text over the video, with position, size, colour, background box, timing and fades.
 - **Overlays and picture-in-picture:**
   - Logos, watermarks or a second video over the main picture.
   - Position presets, size, opacity, frame, fades and stacking order.
   - The overlay's own sound, if you want it.
+  - Keyframe animation of position, size and opacity.
+  - Green and blue screen keying with spill removal.
+- **Subtitles and chapters:**
+  - Subtitles edited in the app or imported from SRT; SRT export.
+  - Burnt into the picture, or exported as a subtitle track viewers switch on and off.
+  - Chapter markers, exported as the movie's chapter list.
 - **Projects:**
   - Save and open `.veditproj` files (JSON).
   - Media are referenced, not copied: by absolute and relative path, so a project folder can be moved.
+  - Open Recent, and autosave with recovery after a crash.
 - **Export:**
   - H.264, HEVC or ProRes 422, or the original quality without re-encoding.
   - .mov or .mp4 files.
   - Choose the output size and frame rate.
+  - Subtitle track and chapters, with every encoding.
+  - The current frame as PNG, JPEG, HEIC or TIFF; a range as an animated GIF.
 
 Built-in help: **Help › VEdit Help** (⌘?).
 
@@ -66,7 +79,7 @@ To sign with a certificate instead of ad hoc, set `VEDIT_SIGN_IDENTITY` to an id
 
 1. **File › Open…** (⌘O) or drop movies and pictures on the window. They are joined in order.
 2. Press Space to play. Click or drag in the timeline to scrub.
-3. Drag the ends of a clip to trim it. Select a clip and open the inspector (⌥⌘I) for its **Video** and **Audio** settings. Use the **Text** and **Overlays** tabs for titles and overlays.
+3. Drag the ends of a clip to trim it. Select a clip and open the inspector (⌥⌘I) for its **Video** and **Audio** settings. Use the **Text**, **Overlays** and **Subtitles** tabs for titles, overlays, subtitles and chapters.
 4. **File › Save Project** (⌘S) keeps your work. **File › Export…** (⌘E) writes the finished movie.
 
 From the command line: `swift run VEdit a.mov b.mp4 photo.jpg` joins the files, and `swift run VEdit project.veditproj` opens a project.
@@ -77,15 +90,18 @@ From the command line: `swift run VEdit a.mov b.mp4 photo.jpg` joins the files, 
 | --- | --- |
 | ⌘N / ⌘O / ⌘S / ⇧⌘S | New, open, save, save project as |
 | ⌘I / ⇧⌘M | Add clips / add background music |
-| ⌘E | Export |
+| ⌘E / ⇧⌘E / ⌥⌘E | Export / export current frame / export animated GIF |
 | Space, ← →, ⇧← ⇧→, Home, End | Play/pause, frame step, 1 s jump, start, end |
 | ⌥I / ⌥O | Trim start / end to playhead |
-| ⌘B / ⌘D | Split at playhead / duplicate clip |
+| ⌘B / ⌘D / ⌥F | Split at playhead / duplicate clip / freeze frame |
 | I / O / ⌥X | Mark in / mark out / clear marks |
 | ⇧⌫ | Ripple delete the marked range |
 | ⌥⌘← / ⌥⌘→ | Move clip left / right |
 | ⌘T / ⇧⌘O | Add title / overlay at playhead |
-| ⌫ | Remove the selected title, overlay or clip |
+| ⌥T / ⌥M | Add subtitle / chapter marker at playhead |
+| ⌥R | Start or stop recording a voice-over |
+| ⌫ | Remove the selected title, overlay, subtitle, voice-over or clip |
+| N | Snapping on or off |
 | ⌥⌘I | Show or hide the inspector |
 | ⌘? | VEdit Help |
 
@@ -94,8 +110,9 @@ From the command line: `swift run VEdit a.mov b.mp4 photo.jpg` joins the files, 
 A `.veditproj` file is JSON (format version 1). It contains:
 
 - the clips in order, with trim ranges as exact time values;
-- picture, sound, speed and transition settings;
-- titles, overlays, background music and normalization;
+- picture, sound, speed and transition settings, including pan and zoom, freeze frames and reversed clips;
+- titles, overlays (with keyframes and keying), background music and normalization;
+- subtitles, chapters, voice-overs and ducking;
 - the output size and frame rate.
 
 Each media reference stores an absolute path and a path relative to the project file. When opening, VEdit looks for each file in this order:

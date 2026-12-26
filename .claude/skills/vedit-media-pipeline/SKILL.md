@@ -8,22 +8,39 @@ user-invocable: true
 
 ## Flow
 1. `EditorProject` holds the edit: clips (`Clip`: source range, `VideoSettings`,
-   `AudioSettings`, speed, transition), titles, overlays, music, normalization,
-   and output size and frame rate.
+   `AudioSettings`, speed, transition, freeze length, reversed copy), titles,
+   overlays, music, normalization, `captions` (subtitles, chapters, burn-in
+   style), voice-overs with `ducking`, and output size and frame rate.
 2. `TimelineLayout.segments` places clips on the timeline. A transition
    overlaps the next clip; speed scales the duration.
 3. `SequenceBuilder` makes an `AVMutableComposition`:
    - clips alternate between A and B video/audio tracks, and speed uses `scaleTimeRange`;
    - every overlay gets its own video track, plus an audio track when it has sound;
-   - music is on its own track, looped if requested.
+   - music is on its own track, looped if requested;
+   - every voice-over gets its own audio track (`voiceOverPlacements`).
+   - Freeze frames scale one frame to their length. Reversed clips play a
+     reversed ProRes copy (`ReversedMovie`, cached in
+     `~/Library/Caches/VEdit/Reversed`); `clip.asset` is that copy, and
+     `sourceRange` is in its time. Both are silent (`playsAudio`).
 4. `makeVideoComposition` creates `CompositionInstruction`s (layers,
    transition, overlays, titles) for the custom `VideoCompositor`, which
-   draws through `FrameRenderer` (Core Image, Rec. 709).
+   draws through `FrameRenderer` (Core Image, Rec. 709). Titles are
+   `ProjectSnapshot.renderedTitles`: titles plus burnt-in subtitles.
+   - `VideoSettings.motion` (Ken Burns) zooms and pans the placed picture.
+   - Overlays resolve their keyframed layout at the frame time, and
+     `chromaKey` keys them through a cached colour cube.
 5. `AudioMixBuilder` creates explicit volume ramps for gain, mute, fades,
-   loudness normalization (from `AudioAnalysisStore`), music and overlay sound.
+   loudness normalization (from `AudioAnalysisStore`), music, overlay sound
+   and voice-overs. `Ducking` lowers the music (optionally clip and overlay
+   sound) under unmuted voice-overs; its breakpoints go into `emit`.
 6. `Exporter` runs `AVAssetExportSession` with the composition, video
    composition and audio mix. It checks preset/container compatibility, and
    passthrough only when nothing needs re-encoding.
+   - With `MovieExtras`, `MovieTextTracks.add` then rewrites the file: every
+     track copied as is, plus a tx3g subtitle track and a chapter text track
+     associated with the video (`.chapterList`). Works for .mov and .mp4.
+7. `FrameExporter` (single frames, `AVAssetImageGenerator`) and `GIFExporter`
+   (ImageIO) render through the same video composition.
 
 ## Adding a setting
 - Add a Codable field to the settings type, with a neutral default.

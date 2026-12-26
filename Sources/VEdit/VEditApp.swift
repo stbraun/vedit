@@ -10,14 +10,16 @@ struct VEditApp: App {
             ContentView()
                 .environment(appDelegate.project)
                 .environment(appDelegate.player)
+                .environment(appDelegate.recorder)
                 .frame(minWidth: 800, minHeight: 520)
         }
         .defaultSize(width: 1100, height: 760)
         .commands {
-            FileCommands(project: appDelegate.project)
+            FileCommands(project: appDelegate.project, player: appDelegate.player, recents: appDelegate.recents)
             EditCommands(project: appDelegate.project)
-            ClipCommands(project: appDelegate.project, player: appDelegate.player)
+            ClipCommands(project: appDelegate.project, player: appDelegate.player, recorder: appDelegate.recorder)
             PlaybackCommands(player: appDelegate.player)
+            ViewCommands()
             AppInfoCommands()
         }
 
@@ -26,6 +28,19 @@ struct VEditApp: App {
         }
         .defaultSize(width: 900, height: 640)
         .commandsRemoved()
+    }
+}
+
+/// View menu: timeline options.
+struct ViewCommands: Commands {
+    @AppStorage(Snapping.defaultsKey) private var snapping = true
+
+    var body: some Commands {
+        CommandGroup(before: .toolbar) {
+            Toggle("Snapping", isOn: $snapping)
+                .keyboardShortcut("n", modifiers: [])
+            Divider()
+        }
     }
 }
 
@@ -46,6 +61,8 @@ struct AppInfoCommands: Commands {
 
 struct FileCommands: Commands {
     let project: EditorProject
+    let player: PlayerController
+    let recents: RecentProjects
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
@@ -57,6 +74,18 @@ struct FileCommands: Commands {
                 if ProjectDocument.confirmDiscardingChanges(project) { project.requestImport(.replace) }
             }
             .keyboardShortcut("o")
+            Menu("Open Recent") {
+                ForEach(recents.existing, id: \.self) { url in
+                    Button(url.deletingPathExtension().lastPathComponent) {
+                        if ProjectDocument.confirmDiscardingChanges(project) {
+                            Task { await project.openProject(at: url) }
+                        }
+                    }
+                }
+                if !recents.urls.isEmpty { Divider() }
+                Button("Clear Menu") { recents.clear() }
+                    .disabled(recents.urls.isEmpty)
+            }
             Button("Add Clips…") { project.requestImport(.append) }
                 .keyboardShortcut("i")
             Button(project.music == nil ? "Add Music…" : "Replace Music…") { project.requestImport(.music) }
@@ -72,6 +101,12 @@ struct FileCommands: Commands {
             Divider()
             Button("Export…") { project.isExportPresented = true }
                 .keyboardShortcut("e")
+                .disabled(project.isEmpty)
+            Button("Export Current Frame…") { CurrentFrameExport.run(project: project, time: player.currentTime) }
+                .keyboardShortcut("e", modifiers: [.command, .shift])
+                .disabled(project.isEmpty)
+            Button("Export Animated GIF…") { project.isGIFExportPresented = true }
+                .keyboardShortcut("e", modifiers: [.command, .option])
                 .disabled(project.isEmpty)
         }
     }
@@ -95,12 +130,20 @@ struct EditCommands: Commands {
 struct ClipCommands: Commands {
     let project: EditorProject
     let player: PlayerController
+    let recorder: VoiceOverRecorder
 
     /// What Delete removes: the selected title, else the selected overlay, else the selected clip.
     private var removeTitle: String {
         if project.selectedTitleID != nil { return "Remove Title" }
         if project.selectedOverlayID != nil { return "Remove Overlay" }
+        if project.selectedSubtitleID != nil { return "Remove Subtitle" }
+        if project.selectedVoiceOverID != nil { return "Remove Voice-over" }
         return "Remove from Timeline"
+    }
+
+    private var canReverseSelection: Bool {
+        guard let clip = project.selectedClip, project.activity == nil else { return false }
+        return !clip.isStill && !clip.isFreezeFrame
     }
 
     var body: some Commands {
@@ -121,6 +164,13 @@ struct ClipCommands: Commands {
             Button("Duplicate") { if let selected { project.duplicate(selected) } }
                 .keyboardShortcut("d")
                 .disabled(selected == nil)
+            Button("Freeze Frame") { project.freezeFrame(at: player.currentTime) }
+                .keyboardShortcut("f", modifiers: .option)
+                .disabled(project.isEmpty)
+            Button(project.selectedClip?.isReversed == true ? "Play Forwards" : "Play Backwards") {
+                if let clip = project.selectedClip { Task { await project.setReversed(clip.id, !clip.isReversed) } }
+            }
+            .disabled(!canReverseSelection)
             Divider()
             Button("Mark In") { project.setMarkIn(player.currentTime) }
                 .keyboardShortcut("i", modifiers: [])
@@ -148,18 +198,37 @@ struct ClipCommands: Commands {
             Button("Add Overlay at Playhead…") { project.requestOverlayImport(at: player.currentTime.seconds) }
                 .keyboardShortcut("o", modifiers: [.command, .shift])
                 .disabled(project.isEmpty)
+            Button("Add Subtitle at Playhead") {
+                project.addSubtitle(at: player.currentTime.seconds)
+                project.inspectorTab = .subtitles
+            }
+            .keyboardShortcut("t", modifiers: .option)
+            .disabled(project.isEmpty)
+            Button("Add Chapter Marker") { project.addChapter(at: player.currentTime.seconds) }
+                .keyboardShortcut("m", modifiers: .option)
+                .disabled(project.isEmpty)
+            Button(recorder.isRecording ? "Stop Recording Voice-over" : "Record Voice-over at Playhead") {
+                VoiceOverRecording.toggle(project: project, player: player, recorder: recorder)
+            }
+            .keyboardShortcut("r", modifiers: .option)
+            .disabled(project.isEmpty)
             Divider()
             Button(removeTitle) {
                 if let title = project.selectedTitleID {
                     project.removeTitle(title)
                 } else if let overlay = project.selectedOverlayID {
                     project.removeOverlay(overlay)
+                } else if let subtitle = project.selectedSubtitleID {
+                    project.removeSubtitle(subtitle)
+                } else if let voiceOver = project.selectedVoiceOverID {
+                    project.removeVoiceOver(voiceOver)
                 } else if let selected {
                     project.remove(selected)
                 }
             }
             .keyboardShortcut(.delete, modifiers: [])
-            .disabled(selected == nil && project.selectedTitleID == nil && project.selectedOverlayID == nil)
+            .disabled(selected == nil && project.selectedTitleID == nil && project.selectedOverlayID == nil
+                      && project.selectedSubtitleID == nil && project.selectedVoiceOverID == nil)
         }
     }
 }
@@ -196,6 +265,9 @@ struct PlaybackCommands: Commands {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let project = EditorProject()
     let player = PlayerController()
+    let recents = RecentProjects()
+    let recorder = VoiceOverRecorder()
+    private(set) lazy var autosaver = Autosaver(project: project)
 
     private var keyMonitor: Any?
 
@@ -211,13 +283,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.activate()
+        project.onProjectFileUsed = { [recents] url in recents.note(url) }
 
         // `swift run VEdit a.mov b.mov` opens the files, joined in that order.
         let urls = Self.fileArguments(Array(CommandLine.arguments.dropFirst()))
-        if let projectFile = urls.first(where: ProjectFile.isProjectFile) {
+        if urls.isEmpty, let recovery = autosaver.pendingRecovery() {
+            offerRecovery(recovery)
+        } else if let projectFile = urls.first(where: ProjectFile.isProjectFile) {
             Task { await project.openProject(at: projectFile) }
         } else if !urls.isEmpty {
             Task { await project.open(urls: urls) }
+        }
+        autosaver.start()
+    }
+
+    /// A copy left by autosave means the last session ended without saving or discarding its
+    /// changes (a crash, say): offer to bring them back.
+    private func offerRecovery(_ recovery: Autosaver.Recovery) {
+        let alert = NSAlert()
+        alert.messageText = "Recover unsaved changes?"
+        let name = recovery.originalURL?.deletingPathExtension().lastPathComponent ?? "an untitled project"
+        let date = recovery.date.formatted(date: .abbreviated, time: .shortened)
+        alert.informativeText = "VEdit didn't quit normally. Changes to \(name) were autosaved on \(date)."
+        alert.addButton(withTitle: "Recover")
+        alert.addButton(withTitle: "Discard")
+        if alert.runModal() == .alertFirstButtonReturn {
+            Task {
+                await project.recoverProject(from: recovery.copyURL, originalURL: recovery.originalURL)
+                autosaver.tick()
+            }
+        } else {
+            autosaver.discard()
         }
     }
 
@@ -261,6 +357,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        ProjectDocument.confirmDiscardingChanges(project) ? .terminateNow : .terminateCancel
+        guard ProjectDocument.confirmDiscardingChanges(project) else { return .terminateCancel }
+        // A recording still running is kept in the voice-over folder.
+        _ = recorder.stop()
+        autosaver.stop()
+        autosaver.discard()
+        return .terminateNow
     }
 }

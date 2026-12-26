@@ -13,14 +13,24 @@ user-invocable: true
 - `ContentView`:
   - layout: preview with `TransportBar`, `TimelineView` below, inspector on the right (⌥⌘I);
   - file import (`importTypes` per `ImportMode`), drops, `.onOpenURL`, and the alert "Something went wrong".
-- Inspectors: `VideoInspector`, `AudioInspector`, `TextInspector`,
-  `OverlayInspector`, chosen by `EditorProject.inspectorTab`. Sliders use
-  `InspectorSlider` (value label, double-click reset).
+- Inspectors: `VideoInspector`, `AudioInspector` (with `VoiceOverSections`),
+  `TextInspector`, `OverlayInspector`, `SubtitleInspector`, chosen by
+  `EditorProject.inspectorTab`. Sliders use `InspectorSlider` (value label,
+  double-click reset).
 - `TimelineView` lanes are generic (`LaneItem`, `LaneDrag` with move/start/end
-  modes, `laneBlock`, `applyLaneDrag`). Titles and overlays share them. Clips have
-  trim handles (`ClipStripView`) with `TrimPreview`.
-- Selection: `selectedTitleID` and `selectedOverlayID` exclude each other.
-  Delete removes the title, else the overlay, else the clip.
+  modes, `laneBlock`, `applyLaneDrag`). Titles, overlays, voice-overs and
+  subtitles share them. Chapters are flags on the ruler (`chapterMarker`).
+  Clips have trim handles (`ClipStripView`) with `TrimPreview`.
+- Snapping (`Timeline/Snapping.swift`, View › Snapping, N): drags and scrubbing
+  snap to `project.snapTargets(playhead:excluding:)`; a new lane item must be
+  added there and get a `SnapExclusion` case. `snapGuide` draws the line.
+- Selection: title, overlay, subtitle and voice-over selections exclude each
+  other. Delete removes the selected one of these, else the clip.
+- `AppDelegate` owns `RecentProjects` (File › Open Recent, own defaults key),
+  `Autosaver` (copy in Application Support/VEdit/Autosave every 20 s while
+  unsaved, recovery alert at launch, removed on quit) and `VoiceOverRecorder`
+  (in the environment; `VoiceOverRecording` starts and stops it).
+- Longer background work shows `project.activity` as a progress overlay.
 
 ## Rules
 - Every user change calls `project.recordUndo(name)` first; the undo name shows in

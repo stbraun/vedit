@@ -9,6 +9,7 @@ struct VideoInspector: View {
         Form {
             if let clip = project.selectedClip {
                 timingSection(clip)
+                motionSection(clip)
                 transformSection(clip)
                 colorSection(clip)
                 lookSection(clip)
@@ -36,10 +37,24 @@ struct VideoInspector: View {
         let index = project.clips.firstIndex { $0.id == clip.id } ?? 0
         let hasNext = index + 1 < project.clips.count
         return Section("Speed & Transition – \(clip.name)") {
-            Picker("Speed", selection: Binding(
-                get: { clip.speed },
-                set: { speed in project.updateClip(clip.id, undoName: "Speed") { $0.speed = speed } })) {
-                ForEach(Speed.presets, id: \.self) { Text(Speed.label($0)).tag($0) }
+            if let freeze = clip.freezeDuration {
+                slider("Freeze length", freeze, Clip.freezeRange.lowerBound...20, { String(format: "%.1f s", $0) },
+                       reset: 2, clip) { $0.freezeDuration = $1 }
+            } else {
+                Picker("Speed", selection: Binding(
+                    get: { clip.speed },
+                    set: { speed in project.updateClip(clip.id, undoName: "Speed") { $0.speed = speed } })) {
+                    ForEach(Speed.presets, id: \.self) { Text(Speed.label($0)).tag($0) }
+                }
+                if !clip.isStill {
+                    Toggle("Play backwards", isOn: Binding(
+                        get: { clip.isReversed },
+                        set: { reversed in Task { await project.setReversed(clip.id, reversed) } }))
+                        .disabled(project.activity != nil)
+                    if clip.isReversed, clip.hasAudio {
+                        Text("A clip playing backwards has no sound.").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
             }
             LabeledContent("Length on timeline") {
                 Text(Timecode.string(for: clip.timelineDuration, fps: project.outputFormat.frameRate)).monospacedDigit()
@@ -72,6 +87,70 @@ struct VideoInspector: View {
                 Text("The last clip has no next clip to transition to.").font(.caption).foregroundStyle(.secondary)
             }
         }
+    }
+
+    /// Ken Burns: pan and zoom from a start framing to an end framing.
+    @ViewBuilder
+    private func motionSection(_ clip: Clip) -> some View {
+        Section("Pan & Zoom (Ken Burns)") {
+            Toggle("Pan and zoom", isOn: Binding(
+                get: { clip.video.motion != nil },
+                set: { on in update(clip, on ? "Pan and Zoom" : "No Pan and Zoom") { $0.motion = on ? Motion() : nil } }))
+            if let motion = clip.video.motion {
+                LabeledContent("Presets") {
+                    Menu("Choose") {
+                        ForEach(Motion.Preset.allCases) { preset in
+                            Button(preset.title) { update(clip, preset.title) { $0.motion = Motion(preset) } }
+                        }
+                    }
+                    .fixedSize()
+                }
+                framingSliders("Start", motion.start, clip) { $0.start = $1 }
+                framingSliders("End", motion.end, clip) { $0.end = $1 }
+                Toggle("Ease in and out", isOn: Binding(
+                    get: { motion.isSmooth },
+                    set: { smooth in update(clip, "Ease") { $0.motion?.isSmooth = smooth } }))
+                Button("Swap Start and End") {
+                    update(clip, "Swap Start and End") { video in
+                        guard let motion = video.motion else { return }
+                        video.motion = Motion(start: motion.end, end: motion.start, isSmooth: motion.isSmooth)
+                    }
+                }
+            } else {
+                Text("Moves slowly across the picture, zooming in or out: brings life to photos.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func framingSliders(_ name: String, _ framing: Motion.Framing, _ clip: Clip,
+                                set: @escaping (inout Motion, Motion.Framing) -> Void) -> some View {
+        let percent = { (value: Double) in String(format: "%.0f %%", value * 100) }
+        let shown = framing.clamped
+        slider("\(name) zoom", shown.zoom, Motion.zoomRange, percent, reset: 1, clip) { settings, zoom in
+            guard var motion = settings.video.motion else { return }
+            var new = shown
+            new.zoom = zoom
+            set(&motion, new.clamped)
+            settings.video.motion = motion
+        }
+        slider("\(name) horizontal", shown.centerX, 0...1, percent, reset: 0.5, clip) { settings, x in
+            guard var motion = settings.video.motion else { return }
+            var new = shown
+            new.centerX = x
+            set(&motion, new.clamped)
+            settings.video.motion = motion
+        }
+        .disabled(shown.zoom <= 1.001)
+        slider("\(name) vertical", shown.centerY, 0...1, percent, reset: 0.5, clip) { settings, y in
+            guard var motion = settings.video.motion else { return }
+            var new = shown
+            new.centerY = y
+            set(&motion, new.clamped)
+            settings.video.motion = motion
+        }
+        .disabled(shown.zoom <= 1.001)
     }
 
     private func transformSection(_ clip: Clip) -> some View {

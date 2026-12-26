@@ -21,10 +21,17 @@ enum ClipLoadError: LocalizedError, Equatable {
 /// A source video (or still image) placed in the project. `sourceRange` is the part of the source
 /// that is used. A still image is edited through a generated movie (`StillImage`): `url` is the
 /// image, `asset` the movie.
+///
+/// A reversed clip plays a generated reversed copy of its movie (`ReversedMovie`); `sourceRange`
+/// is then measured in that copy's time (0 = the original's end), so trimming and splitting work
+/// unchanged. A freeze frame shows one frame of its source (`sourceRange`) for `freezeDuration`.
 struct Clip: Identifiable {
     var id = UUID()
     let url: URL
-    let asset: AVURLAsset
+    /// The media as loaded (for a still image, its generated movie).
+    let sourceAsset: AVURLAsset
+    /// The reversed copy, while the clip plays backwards.
+    var reversedAsset: AVURLAsset?
     /// Whether the clip shows a still image (no audio; any length up to `StillImage.movieDuration`).
     var isStill = false
     let duration: CMTime
@@ -44,15 +51,34 @@ struct Clip: Identifiable {
     var speed: Double = 1
     /// How this clip hands over to the next one; `nil` for a hard cut.
     var transition: Transition?
+    /// Seconds a freeze frame is shown; `nil` for a normal clip.
+    var freezeDuration: Double?
+
+    static let freezeRange: ClosedRange<Double> = 0.2...60
 
     var name: String { url.lastPathComponent }
+    /// The media played: the reversed copy or the source.
+    var asset: AVURLAsset { reversedAsset ?? sourceAsset }
+    var isReversed: Bool { reversedAsset != nil }
+    var isFreezeFrame: Bool { freezeDuration != nil }
+    /// A still image or a freeze frame: one picture for the whole clip.
+    var showsSinglePicture: Bool { isStill || isFreezeFrame }
+    /// Whether the clip's sound is played (reversed clips and freeze frames are silent).
+    var playsAudio: Bool { hasAudio && !isReversed && !isFreezeFrame }
     /// Duration of the used part of the source.
     var usedDuration: CMTime { sourceRange.duration }
-    /// Length on the timeline: the used part at the clip's speed.
+    /// Length on the timeline: the used part at the clip's speed, or a freeze frame's duration.
     var timelineDuration: CMTime {
+        if let freezeDuration { return Timecode.time(seconds: freezeDuration) }
         // On the 600 000 timescale used for all timeline maths. (CMTimeMultiplyByFloat64 gives a
         // 1e9 timescale; with that, exporting two clips after a sped-up one never finished.)
-        speed == 1 ? usedDuration : Timecode.time(seconds: usedDuration.seconds / speed)
+        return speed == 1 ? usedDuration : Timecode.time(seconds: usedDuration.seconds / speed)
+    }
+    /// Seconds of source played per second of timeline: the speed, or almost 0 for a freeze frame.
+    var rate: Double {
+        guard isFreezeFrame else { return speed }
+        let timeline = timelineDuration.seconds
+        return timeline > 0 ? usedDuration.seconds / timeline : 1
     }
     var aspectRatio: Double { naturalSize.height > 0 ? naturalSize.width / naturalSize.height : 16.0 / 9.0 }
 
@@ -63,7 +89,7 @@ struct Clip: Identifiable {
     var defaultRange: CMTimeRange {
         isStill ? CMTimeRange(start: .zero, duration: StillImage.defaultDuration) : fullRange
     }
-    var isTrimmed: Bool { sourceRange != defaultRange }
+    var isTrimmed: Bool { !isFreezeFrame && sourceRange != defaultRange }
     var frameDuration: CMTime { Timecode.frameDuration(fps: frameRate) }
 
     /// `time` rounded to the nearest frame boundary of this clip.
@@ -112,7 +138,7 @@ struct Clip: Identifiable {
 
         var clip = Clip(
             url: url,
-            asset: asset,
+            sourceAsset: asset,
             isStill: isStill,
             duration: duration,
             naturalSize: CGSize(width: abs(rotated.width), height: abs(rotated.height)),
@@ -125,6 +151,21 @@ struct Clip: Identifiable {
             sourceRange: CMTimeRange(start: .zero, duration: duration)
         )
         clip.sourceRange = clip.defaultRange
+        return clip
+    }
+
+    /// `range` of the source as a range of the reversed copy, and back (the mapping is its own inverse).
+    func mirrored(_ range: CMTimeRange) -> CMTimeRange {
+        CMTimeRange(start: max(duration - range.end, .zero), end: duration - range.start)
+    }
+
+    /// The clip playing backwards (`reversed` is the reversed copy of its movie) or forwards again
+    /// (`nil`), showing the same part of the source.
+    func reversing(with reversed: AVURLAsset?) -> Clip {
+        var clip = self
+        guard (reversed != nil) != isReversed else { return clip }
+        clip.reversedAsset = reversed
+        clip.sourceRange = mirrored(sourceRange)
         return clip
     }
 }

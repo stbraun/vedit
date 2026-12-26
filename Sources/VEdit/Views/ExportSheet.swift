@@ -8,6 +8,16 @@ struct ExportSheet: View {
     @State private var exporter = Exporter()
     @State private var preset: ExportPreset = .h264
     @AppStorage("exportContainer") private var container: ExportContainer = .mov
+    @AppStorage("exportSubtitleTrack") private var includesSubtitleTrack = true
+    @AppStorage("exportChapters") private var includesChapters = true
+
+    /// Burnt-in subtitles are already in the picture; they aren't offered as a track as well.
+    private var offersSubtitleTrack: Bool { !project.subtitles.isEmpty && !project.captions.style.burnIn }
+
+    private var extras: MovieExtras {
+        MovieExtras(subtitles: offersSubtitleTrack && includesSubtitleTrack ? project.subtitles : [],
+                    chapters: includesChapters ? project.chapters : [])
+    }
 
     private var format: OutputFormat { project.outputFormat }
     private var automatic: OutputFormat { OutputFormat.automatic(for: project.clips) }
@@ -30,6 +40,7 @@ struct ExportSheet: View {
         if clips.contains(where: { $0.speed != 1 }) { parts.append("speed changed") }
         let titles = project.titles.count
         if titles > 0 { parts.append("\(titles) title\(titles == 1 ? "" : "s")") }
+        if project.captions.style.burnIn, !project.subtitles.isEmpty { parts.append("subtitles burnt in") }
         return parts.isEmpty ? "unchanged" : parts.joined(separator: ", ")
     }
 
@@ -104,6 +115,20 @@ struct ExportSheet: View {
                     .pickerStyle(.segmented)
                     .labelsHidden()
                     .fixedSize()
+                }
+                if offersSubtitleTrack || !project.chapters.isEmpty {
+                    GridRow(alignment: .top) {
+                        Text("Include:").foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 4) {
+                            if offersSubtitleTrack {
+                                Toggle("Subtitle track (\(project.subtitles.count), viewers switch it on and off)",
+                                       isOn: $includesSubtitleTrack)
+                            }
+                            if !project.chapters.isEmpty {
+                                Toggle("Chapters (\(project.chapters.count))", isOn: $includesChapters)
+                            }
+                        }
+                    }
                 }
                 GridRow(alignment: .top) {
                     Text("Encoding:").foregroundStyle(.secondary)
@@ -209,6 +234,6 @@ struct ExportSheet: View {
         panel.directoryURL = project.clips.first?.url.deletingLastPathComponent()
         guard panel.runModal() == .OK, let url = panel.url else { return }
         exporter.start(project.snapshot, analyses: project.analyses, format: format, preset: preset,
-                       container: container, to: url)
+                       container: container, extras: extras, to: url)
     }
 }

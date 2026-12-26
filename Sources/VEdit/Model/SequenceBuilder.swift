@@ -20,6 +20,14 @@ struct JoinedSequence {
         let timeRange: CMTimeRange
     }
 
+    /// Where a voice-over sits in the composition (each has its own audio track).
+    struct VoiceOverPlacement {
+        let voiceOverID: VoiceOver.ID
+        let audioTrackID: CMPersistentTrackID
+        /// Its time on the timeline, cut off at the end of the main video.
+        let timeRange: CMTimeRange
+    }
+
     let composition: AVComposition
     /// Renders every frame through `VideoCompositor` (processing, transitions, titles).
     let videoComposition: AVVideoComposition
@@ -35,6 +43,7 @@ struct JoinedSequence {
     let musicTrackID: CMPersistentTrackID?
     let musicCoverage: CMTimeRange?
     var overlayPlacements: [OverlayPlacement] = []
+    var voiceOverPlacements: [VoiceOverPlacement] = []
 
     func makePlayerItem(audioMix: AVAudioMix?) -> AVPlayerItem {
         let item = AVPlayerItem(asset: composition)
@@ -51,7 +60,7 @@ struct JoinedSequence {
         return JoinedSequence(composition: composition, videoComposition: updated, renderSize: renderSize,
                               frameRate: frameRate, duration: duration, isPassthroughCompatible: isPassthroughCompatible,
                               placements: placements, musicTrackID: musicTrackID, musicCoverage: musicCoverage,
-                              overlayPlacements: overlayPlacements)
+                              overlayPlacements: overlayPlacements, voiceOverPlacements: voiceOverPlacements)
     }
 }
 
@@ -86,7 +95,7 @@ enum SequenceBuilder {
         }
         let needsSecondTrack = clips.count > 1
         let videoTracks = try [addTrack(.video)] + (needsSecondTrack ? [addTrack(.video)] : [])
-        let hasAudio = clips.contains(where: \.hasAudio)
+        let hasAudio = clips.contains(where: \.playsAudio)
         let audioTracks = hasAudio ? try [addTrack(.audio)] + (needsSecondTrack ? [addTrack(.audio)] : []) : []
 
         var placements: [JoinedSequence.Placement] = []
@@ -99,7 +108,7 @@ enum SequenceBuilder {
             try insert(clip, from: sourceVideo, into: videoTracks[lane], at: segment.start)
 
             var audioTrackID: CMPersistentTrackID?
-            if hasAudio, let sourceAudio = try await clip.asset.loadTracks(withMediaType: .audio).first {
+            if hasAudio, clip.playsAudio, let sourceAudio = try await clip.asset.loadTracks(withMediaType: .audio).first {
                 let track = audioTracks[lane % audioTracks.count]
                 try insert(clip, from: sourceAudio, into: track, at: segment.start)
                 audioTrackID = track.trackID
@@ -151,6 +160,22 @@ enum SequenceBuilder {
                                            timeRange: CMTimeRange(start: start, duration: range.duration)))
         }
 
+        // Voice-overs: one audio track each, cut off where the main video ends.
+        var voiceOverPlacements: [JoinedSequence.VoiceOverPlacement] = []
+        for voiceOver in project.voiceOvers {
+            let start = Timecode.time(seconds: voiceOver.start)
+            guard start < duration, let source = try await voiceOver.asset.loadTracks(withMediaType: .audio).first
+            else { continue }
+            var range = voiceOver.sourceRange
+            range.duration = min(range.duration, duration - start)
+            guard range.duration > .zero else { continue }
+            let track = try addTrack(.audio)
+            if start > .zero { track.insertEmptyTimeRange(CMTimeRange(start: .zero, duration: start)) }
+            try track.insertTimeRange(range, of: source, at: start)
+            voiceOverPlacements.append(.init(voiceOverID: voiceOver.id, audioTrackID: track.trackID,
+                                             timeRange: CMTimeRange(start: start, duration: range.duration)))
+        }
+
         let renderSize = format.size.cgSize
         return JoinedSequence(
             composition: composition,
@@ -163,7 +188,8 @@ enum SequenceBuilder {
             placements: placements,
             musicTrackID: musicTrackID,
             musicCoverage: musicCoverage,
-            overlayPlacements: overlayPlacements
+            overlayPlacements: overlayPlacements,
+            voiceOverPlacements: voiceOverPlacements
         )
     }
 
@@ -172,7 +198,7 @@ enum SequenceBuilder {
     }
 
     /// Inserts the clip's used range at `time`, padding the track with an empty edit if needed,
-    /// and scales it to the clip's speed.
+    /// and scales it to the clip's length on the timeline (its speed, or a freeze frame's duration).
     private static func insert(_ clip: Clip, from source: AVAssetTrack, into track: AVMutableCompositionTrack,
                                at time: CMTime) throws {
         let trackEnd = track.timeRange.end.isNumeric ? track.timeRange.end : .zero
@@ -180,7 +206,7 @@ enum SequenceBuilder {
             track.insertEmptyTimeRange(CMTimeRange(start: trackEnd, end: time))
         }
         try track.insertTimeRange(clip.sourceRange, of: source, at: time)
-        if clip.speed != 1 {
+        if clip.timelineDuration != clip.usedDuration {
             track.scaleTimeRange(CMTimeRange(start: time, duration: clip.usedDuration), toDuration: clip.timelineDuration)
         }
     }
@@ -216,7 +242,7 @@ enum SequenceBuilder {
                 instructions.append(CompositionInstruction(
                     timeRange: CMTimeRange(start: soloStart, end: soloEnd), layers: [layer(placement)],
                     transition: nil, overlays: overlaysIn(CMTimeRange(start: soloStart, end: soloEnd)),
-                    titles: project.titles))
+                    titles: project.renderedTitles))
             }
             if segment.overlapOut > .zero, index + 1 < placements.count {
                 let next = placements[index + 1]
@@ -225,7 +251,7 @@ enum SequenceBuilder {
                     timeRange: range, layers: [layer(placement), layer(next)],
                     transition: .init(kind: segment.clip.transition?.kind ?? .crossDissolve,
                                       start: range.start.seconds, duration: range.duration.seconds),
-                    overlays: overlaysIn(range), titles: project.titles))
+                    overlays: overlaysIn(range), titles: project.renderedTitles))
             }
         }
 

@@ -5,7 +5,7 @@
 import Foundation
 
 enum HelpTopic: String, CaseIterable, Identifiable, Hashable {
-    case gettingStarted, timeline, editing, video, audio, titlesAndOverlays, projects, exporting,
+    case gettingStarted, timeline, editing, video, audio, titlesAndOverlays, subtitles, projects, exporting,
          shortcuts, troubleshooting
 
     var id: String { rawValue }
@@ -18,6 +18,7 @@ enum HelpTopic: String, CaseIterable, Identifiable, Hashable {
         case .video: "Picture: Colour, Crop, Speed, Transitions"
         case .audio: "Sound and Music"
         case .titlesAndOverlays: "Titles and Overlays"
+        case .subtitles: "Subtitles and Chapters"
         case .projects: "Saving Projects"
         case .exporting: "Exporting"
         case .shortcuts: "Keyboard Shortcuts"
@@ -33,6 +34,7 @@ enum HelpTopic: String, CaseIterable, Identifiable, Hashable {
         case .video: "camera.filters"
         case .audio: "speaker.wave.2"
         case .titlesAndOverlays: "textformat"
+        case .subtitles: "captions.bubble"
         case .projects: "doc"
         case .exporting: "square.and.arrow.up"
         case .shortcuts: "keyboard"
@@ -77,9 +79,12 @@ enum HelpTopic: String, CaseIterable, Identifiable, Hashable {
         ]
         case .timeline: [
             HelpSection(nil, [
-                "The timeline shows the joined video from left to right, with a time ruler, the clips with thumbnails and waveforms, and rows for titles, overlays and background music.",
+                "The timeline shows the joined video from left to right, with a time ruler, the clips with thumbnails and waveforms, and rows for titles, overlays, voice-overs, subtitles and background music. Chapter markers are green flags on the ruler.",
                 "Click or drag anywhere in the timeline to move the playhead; the preview follows. The slider above it zooms; **Fit** shows the whole video.",
                 "Click a clip to select it: the inspector then shows its settings. Right-click a clip, title or overlay for a menu of what you can do with it.",
+            ]),
+            HelpSection("Snapping", [
+                "While you drag a clip edge, a title, overlay, voice-over, subtitle or chapter, or the playhead, it snaps to nearby clip edges, marks, the playhead and the edges of other items. A yellow line shows where. **View › Snapping** (N) turns it off and on.",
             ]),
             HelpSection("Output size", [
                 "The video is as large as the largest clip, at its frame rate. Other clips are fitted into that frame (or fill it, cropping the edges; see **Framing** in the Video inspector). Change size and frame rate in the Export sheet.",
@@ -93,6 +98,10 @@ enum HelpTopic: String, CaseIterable, Identifiable, Hashable {
             HelpSection("Splitting and duplicating", [
                 "**Clip › Split at Playhead** (⌘B) cuts the clip under the playhead into two clips that keep its settings.",
                 "**Duplicate** (⌘D) puts a copy of the selected clip right after it.",
+            ]),
+            HelpSection("Freeze frames and playing backwards", [
+                "**Clip › Freeze Frame** (⌥F) holds the frame under the playhead for 2 seconds: the clip is split there and the still frame put in between. Set how long it is held in the Video tab. A freeze frame is silent.",
+                "**Clip › Play Backwards** plays the selected clip in reverse. VEdit first writes a reversed copy of the movie (to ~/Library/Caches/VEdit), with a progress bar; the clip is silent while it plays backwards. Choose the command again to play it forwards.",
             ]),
             HelpSection("Marking and ripple delete", [
                 "Press **I** for Mark In and **O** for Mark Out at the playhead. The marked range is highlighted in the timeline and its length is shown above it.",
@@ -114,6 +123,9 @@ enum HelpTopic: String, CaseIterable, Identifiable, Hashable {
             HelpSection("Crop and orientation", [
                 "Crop each edge, rotate in steps of 90°, and flip horizontally or vertically. **Framing** decides whether a clip of another shape is fitted into the frame with black bars (**Fit**) or fills it (**Fill**).",
             ]),
+            HelpSection("Pan and zoom (Ken Burns)", [
+                "**Pan & Zoom** moves slowly across the picture over the clip's length: from the **Start** framing (zoom and centre) to the **End** framing. The presets zoom in or out or pan in one direction. **Ease in and out** starts and stops the movement gently. It suits still pictures in particular.",
+            ]),
             HelpSection("Colour", [
                 "**Color Correction** sets exposure, contrast, saturation, temperature and tint. **Look** applies a preset (Black & White, Sepia, Vivid, …) or a .cube lookup table you load. **Fade** fades the picture in from and out to black.",
                 "**Reset All Picture Settings** returns the clip to its original look.",
@@ -129,6 +141,14 @@ enum HelpTopic: String, CaseIterable, Identifiable, Hashable {
             HelpSection("Background music", [
                 "**File › Add Music…** (⇧⌘M) puts an audio file under the whole video. Set its volume and fades, and let it loop until the video ends. It is normalized along with the clips.",
             ]),
+            HelpSection("Voice-over", [
+                "**Clip › Record Voice-over at Playhead** (⌥R) records from the microphone while the video plays from the playhead; choose the command again, or **Stop** in the Audio tab, to finish. The recording appears in its own row under the clips. Use headphones so the microphone doesn't pick up the video's sound.",
+                "**Add Audio File at Playhead…** in the Audio tab places an existing recording instead. Drag a voice-over to move it, or its ends to trim it; set its volume and fades in the Audio tab. Recordings are kept in Movies › VEdit › Voice-overs.",
+                "The first recording asks for permission to use the microphone. If you said no, allow VEdit in System Settings › Privacy & Security › Microphone.",
+            ]),
+            HelpSection("Ducking", [
+                "While a voice-over speaks, the music is lowered by the **Amount** you set and comes back up afterwards; **Ramp** sets how gradually. **Also lower the clips' own sound** ducks the sound of the clips and overlays as well.",
+            ]),
         ]
         case .titlesAndOverlays: [
             HelpSection("Titles", [
@@ -140,12 +160,31 @@ enum HelpTopic: String, CaseIterable, Identifiable, Hashable {
                 "In the **Overlays** tab, place it with the corner buttons or exact position and size, set its opacity, add a white frame, and fade it in and out. A movie overlay can play its sound too.",
                 "Several overlays stack; **Bring Forward** and **Send Backward** change which one is on top. Drag overlays in their timeline row like titles.",
             ]),
+            HelpSection("Animating overlays", [
+                "Under **Animation** in the Overlays tab, **Add Keyframe at Playhead** records the overlay's position, size and opacity at that moment. With two or more keyframes the overlay moves smoothly from one to the next. With keyframes, changing the placement edits the keyframe at the playhead, or adds one there. Keyframes are yellow diamonds in the timeline.",
+            ]),
+            HelpSection("Green screen", [
+                "**Green screen** makes the green (or blue) background of a movie overlay transparent, so the person in front appears over the main video. **Tolerance** sets how much of the colour range is removed, **Softness** smooths the edges, and **Spill removal** takes the green tint off hair and edges.",
+            ]),
+        ]
+        case .subtitles: [
+            HelpSection("Subtitles", [
+                "**Clip › Add Subtitle at Playhead** (⌥T) adds a line of text in the **Subtitles** tab and in its own row under the clips. Type the text, then set when it starts and how long it stays, or use **Start at Playhead** and **End at Playhead** while you play the video. Adding a subtitle while another is showing ends that one there.",
+                "**More › Import SRT…** reads a SubRip subtitle file; **Export SRT…** writes one. Subtitles are drawn at the bottom of the picture when **Draw subtitles into the picture** is on. Otherwise the export can add them as a subtitle track that viewers switch on and off.",
+            ]),
+            HelpSection("Chapters", [
+                "**Clip › Add Chapter Marker** (⌥M) marks the playhead's position as the start of a chapter. Rename chapters in the Subtitles tab and drag their green flags along the ruler. The exported movie lists the chapters in players such as QuickTime Player; the first one starts at the beginning.",
+            ]),
         ]
         case .projects: [
             HelpSection(nil, [
                 "**File › Save Project** (⌘S) stores the timeline with all settings as a .veditproj file. **Open…** (⌘O) and a double-click in Finder open it again. **New Project** (⌘N) starts over.",
                 "A project refers to your media files; it doesn't copy them. VEdit remembers both where each file was and where it lies relative to the project, so a folder with the project and its media can be moved or copied to another Mac. Lookup tables are stored inside the project.",
                 "VEdit asks before closing the window, quitting, or opening another project while there are unsaved changes.",
+                "**File › Open Recent** lists the projects you opened or saved last.",
+            ]),
+            HelpSection("Autosave", [
+                "While a project has unsaved changes, VEdit keeps a copy of them every 20 seconds. If VEdit stops unexpectedly, it offers to recover the changes the next time it starts. The copy is deleted when you save, discard the changes or quit normally.",
             ]),
             HelpSection("Missing media", [
                 "When a file can't be found, VEdit looks next to the project file. Clips that are still missing are left out and listed in a message.",
@@ -159,13 +198,20 @@ enum HelpTopic: String, CaseIterable, Identifiable, Hashable {
                 "**Original quality** copies the video without re-encoding. It works only when all clips already match the output size and frame rate and no picture or sound setting is changed.",
                 "**H.264** plays everywhere. **HEVC** makes smaller files of the same quality on newer devices. **ProRes 422** makes large files that suit further editing; it needs the QuickTime (.mov) file type.",
             ]),
+            HelpSection("Subtitles and chapters", [
+                "When the project has subtitles (not drawn into the picture) or chapters, the Export sheet offers to include them: a subtitle track viewers can switch on and off, and a chapter list for jumping through the movie. This works with every encoding, including original quality.",
+            ]),
+            HelpSection("Single frames and animated GIFs", [
+                "**File › Export Current Frame…** (⇧⌘E) saves the picture at the playhead as PNG, JPEG, HEIC or TIFF, at the output size and with titles and overlays.",
+                "**File › Export Animated GIF…** (⌥⌘E) turns the marked range (or the whole video) into an animated GIF. Choose its width, frame rate and whether it loops.",
+            ]),
             HelpSection("While it runs", [
                 "The sheet shows the progress; **Stop Export** cancels it and removes the partial file. When it is done, **Show in Finder** reveals the new movie.",
             ]),
         ]
         case .shortcuts: [
             HelpSection(nil, [
-                "Shortcuts without ⌘ (Space, arrows, I, O, ⌫) go to a text field instead while you type in one.",
+                "Shortcuts without ⌘ (Space, arrows, I, O, N, ⌫ and the ⌥ letters) go to a text field instead while you type in one.",
             ]),
         ]
         case .troubleshooting: [
@@ -176,7 +222,7 @@ enum HelpTopic: String, CaseIterable, Identifiable, Hashable {
                 "If **Original quality** isn't possible, choose H.264 or HEVC. ProRes needs the .mov file type. Check that the destination has enough free space.",
             ]),
             HelpSection("Caches", [
-                "Still pictures are turned into short movies so they play like clips. They are kept in ~/Library/Caches/VEdit and can be deleted at any time when VEdit isn't running.",
+                "Still pictures are turned into short movies so they play like clips, and clips playing backwards use a reversed copy. Both are kept in ~/Library/Caches/VEdit and can be deleted at any time when VEdit isn't running.",
             ]),
             HelpSection("Version", [
                 "**VEdit › About VEdit** shows the version and build. Source and issues: https://github.com/stbraun/vedit",
@@ -216,6 +262,8 @@ enum HelpContent {
             Shortcut(keys: "⌘S", action: "Save project"),
             Shortcut(keys: "⇧⌘S", action: "Save project as"),
             Shortcut(keys: "⌘E", action: "Export"),
+            Shortcut(keys: "⇧⌘E", action: "Export the current frame"),
+            Shortcut(keys: "⌥⌘E", action: "Export an animated GIF"),
         ]),
         ShortcutGroup(title: "Edit", entries: [
             Shortcut(keys: "⌘Z", action: "Undo"),
@@ -226,6 +274,7 @@ enum HelpContent {
             Shortcut(keys: "⌥O", action: "Trim end to playhead"),
             Shortcut(keys: "⌘B", action: "Split at playhead"),
             Shortcut(keys: "⌘D", action: "Duplicate the selected clip"),
+            Shortcut(keys: "⌥F", action: "Freeze the frame at the playhead"),
             Shortcut(keys: "I", action: "Mark in"),
             Shortcut(keys: "O", action: "Mark out"),
             Shortcut(keys: "⌥X", action: "Clear marks"),
@@ -234,7 +283,10 @@ enum HelpContent {
             Shortcut(keys: "⌥⌘→", action: "Move the selected clip right"),
             Shortcut(keys: "⌘T", action: "Add a title at the playhead"),
             Shortcut(keys: "⇧⌘O", action: "Add an overlay at the playhead"),
-            Shortcut(keys: "⌫", action: "Remove the selected title, overlay or clip"),
+            Shortcut(keys: "⌥T", action: "Add a subtitle at the playhead"),
+            Shortcut(keys: "⌥M", action: "Add a chapter marker at the playhead"),
+            Shortcut(keys: "⌥R", action: "Start or stop recording a voice-over"),
+            Shortcut(keys: "⌫", action: "Remove the selected title, overlay, subtitle, voice-over or clip"),
         ]),
         ShortcutGroup(title: "Playback", entries: [
             Shortcut(keys: "Space", action: "Play or pause"),
@@ -244,6 +296,9 @@ enum HelpContent {
             Shortcut(keys: "⇧→", action: "Forward 1 second"),
             Shortcut(keys: "Home", action: "Go to start"),
             Shortcut(keys: "End", action: "Go to end"),
+        ]),
+        ShortcutGroup(title: "View", entries: [
+            Shortcut(keys: "N", action: "Turn snapping on or off"),
         ]),
         ShortcutGroup(title: "Window", entries: [
             Shortcut(keys: "⌥⌘I", action: "Show or hide the inspector"),

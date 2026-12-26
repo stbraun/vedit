@@ -14,6 +14,22 @@ enum AudioMixBuilder {
             return created
         }
 
+        // Music (and optionally the other sound) is lowered while voice-overs speak.
+        let ducking = project.ducking
+        let duckIntervals = ducking.intervals(sequence.voiceOverPlacements.compactMap { placement in
+            guard let voiceOver = project.voiceOvers.first(where: { $0.id == placement.voiceOverID }),
+                  !voiceOver.audio.isMuted else { return nil }
+            return (placement.timeRange.start.seconds, placement.timeRange.end.seconds)
+        })
+        let ducks = ducking.isEnabled && !duckIntervals.isEmpty
+        /// The ducking factor and its breakpoints in the local time of something starting at `offset`.
+        func duck(_ applies: Bool, offset: Double) -> (factor: (Double) -> Double, breakpoints: [Double]) {
+            guard ducks, applies else { return ({ _ in 1 }, []) }
+            return ({ ducking.factor(at: offset + $0, intervals: duckIntervals) },
+                    ducking.breakpoints(duckIntervals).map { $0 - offset })
+        }
+        let ducksOtherSound = ducking.includesClipSound
+
         for placement in sequence.placements {
             guard let trackID = placement.audioTrackID,
                   let clip = project.clips.first(where: { $0.id == placement.clipID }) else { continue }
@@ -25,16 +41,18 @@ enum AudioMixBuilder {
             let overlapIn = segment.overlapIn.seconds, overlapOut = segment.overlapOut.seconds
             let kindIn = segment.transitionIn?.kind, kindOut = clip.transition?.kind
             let settings = clip.audio
+            let ducked = duck(ducksOtherSound, offset: segment.start.seconds)
             let envelope = { (t: Double) -> Double in
                 level * AudioLevels.fadeEnvelope(at: t, duration: duration, settings: settings)
                     * transitionIn(at: t, overlap: overlapIn, kind: kindIn)
                     * transitionOut(at: duration - t, overlap: overlapOut, kind: kindOut)
+                    * ducked.factor(t)
             }
             let (fadeIn, fadeOut) = AudioLevels.fades(settings, duration: duration)
             let breakpoints: [Double] = [
                 0, overlapIn / 2, overlapIn, fadeIn,
                 duration - fadeOut, duration - overlapOut, duration - overlapOut / 2, duration,
-            ]
+            ] + ducked.breakpoints
             emit(envelope, over: segment.timeRange, breakpoints: breakpoints, to: input(for: trackID))
         }
 
@@ -46,8 +64,10 @@ enum AudioMixBuilder {
             let duration = coverage.duration.seconds
             let settings = music.audio
             let (fadeIn, fadeOut) = AudioLevels.fades(settings, duration: duration)
-            emit({ level * AudioLevels.fadeEnvelope(at: $0, duration: duration, settings: settings) },
-                 over: coverage, breakpoints: [0, fadeIn, duration - fadeOut, duration], to: input(for: trackID))
+            let ducked = duck(true, offset: coverage.start.seconds)
+            emit({ level * AudioLevels.fadeEnvelope(at: $0, duration: duration, settings: settings) * ducked.factor($0) },
+                 over: coverage, breakpoints: [0, fadeIn, duration - fadeOut, duration] + ducked.breakpoints,
+                 to: input(for: trackID))
         }
 
         for placement in sequence.overlayPlacements {
@@ -60,8 +80,23 @@ enum AudioMixBuilder {
             let duration = placement.timeRange.duration.seconds
             let settings = clip.audio
             let (fadeIn, fadeOut) = AudioLevels.fades(settings, duration: duration)
+            let ducked = duck(ducksOtherSound, offset: placement.timeRange.start.seconds)
+            emit({ level * AudioLevels.fadeEnvelope(at: $0, duration: duration, settings: settings) * ducked.factor($0) },
+                 over: placement.timeRange, breakpoints: [0, fadeIn, duration - fadeOut, duration] + ducked.breakpoints,
+                 to: input(for: trackID))
+        }
+
+        for placement in sequence.voiceOverPlacements {
+            guard let voiceOver = project.voiceOvers.first(where: { $0.id == placement.voiceOverID }) else { continue }
+            let normalization = AudioLevels.normalizationGainDB(
+                analyses.analysis(for: voiceOver.url), range: voiceOver.sourceRange, normalization: project.normalization)
+            let level = Double(AudioLevels.linear(AudioLevels.totalGainDB(voiceOver.audio, normalizationDB: normalization)))
+            let duration = placement.timeRange.duration.seconds
+            let settings = voiceOver.audio
+            let (fadeIn, fadeOut) = AudioLevels.fades(settings, duration: duration)
             emit({ level * AudioLevels.fadeEnvelope(at: $0, duration: duration, settings: settings) },
-                 over: placement.timeRange, breakpoints: [0, fadeIn, duration - fadeOut, duration], to: input(for: trackID))
+                 over: placement.timeRange, breakpoints: [0, fadeIn, duration - fadeOut, duration],
+                 to: input(for: placement.audioTrackID))
         }
 
         guard !inputs.isEmpty else { return nil }
@@ -72,8 +107,8 @@ enum AudioMixBuilder {
 
     /// Files whose analysis the mix depends on.
     static func analyzedURLs(_ project: ProjectSnapshot) -> [URL] {
-        project.clips.filter(\.hasAudio).map(\.url) + (project.music.map { [$0.url] } ?? [])
-            + project.overlays.filter(\.isAudible).map(\.clip.url)
+        project.clips.filter(\.playsAudio).map(\.url) + (project.music.map { [$0.url] } ?? [])
+            + project.overlays.filter(\.isAudible).map(\.clip.url) + project.voiceOvers.map(\.url)
     }
 
     /// Incoming clip during a transition: rises over the overlap (dissolve) or over its second

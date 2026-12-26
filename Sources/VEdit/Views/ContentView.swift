@@ -33,6 +33,9 @@ struct ContentView: View {
             .sheet(isPresented: $project.isExportPresented) {
                 ExportSheet()
             }
+            .sheet(isPresented: $project.isGIFExportPresented) {
+                GIFExportSheet()
+            }
             .alert("Something went wrong",
                    isPresented: Binding(get: { project.errorMessage != nil },
                                         set: { if !$0 { project.errorMessage = nil } })) {
@@ -108,7 +111,7 @@ struct ContentView: View {
     /// Open… also opens projects; music and overlays take media only.
     private var importTypes: [UTType] {
         switch project.importMode {
-        case .music: MusicTrack.supportedTypes
+        case .music, .voiceOver: MusicTrack.supportedTypes
         case .replace: [ProjectFile.contentType] + Clip.supportedTypes
         case .append, .overlay: Clip.supportedTypes
         }
@@ -166,7 +169,18 @@ struct ContentView: View {
 
     @ViewBuilder
     private var loadingOverlay: some View {
-        if project.isLoading {
+        if let activity = project.activity {
+            VStack(spacing: 8) {
+                if let progress = activity.progress {
+                    ProgressView(value: progress) { Text(activity.message) }
+                } else {
+                    ProgressView(activity.message)
+                }
+            }
+            .frame(width: 280)
+            .padding()
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+        } else if project.isLoading {
             ProgressView("Loading…")
                 .padding()
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))

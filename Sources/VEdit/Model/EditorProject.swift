@@ -1,5 +1,4 @@
-import CoreMedia
-import Foundation
+import AVFoundation
 import Observation
 
 /// The editing session: clips joined end to end in order.
@@ -20,6 +19,10 @@ final class EditorProject {
         var speeds: [Double] = []
         var transitions: [Transition?] = []
         var overlays: [OverlayTiming] = []
+        /// The media played (changes when a clip is reversed) and freeze-frame lengths.
+        var media: [URL] = []
+        var freezes: [Double?] = []
+        var voiceOvers: [OverlayTiming] = []
     }
 
     /// What of an overlay changes the composition's tracks.
@@ -46,12 +49,14 @@ final class EditorProject {
         var overlays: [AudioSettings] = []
         var normalization = Normalization()
         var analysisRevision = 0
+        var voiceOvers: [AudioSettings] = []
+        var ducking = Ducking()
     }
 
-    enum ImportMode { case replace, append, music, overlay }
+    enum ImportMode { case replace, append, music, overlay, voiceOver }
 
     enum InspectorTab: String, CaseIterable, Identifiable {
-        case video, audio, text, overlays
+        case video, audio, text, overlays, subtitles
         var id: String { rawValue }
         var title: String {
             switch self {
@@ -59,6 +64,7 @@ final class EditorProject {
             case .audio: "Audio"
             case .text: "Text"
             case .overlays: "Overlays"
+            case .subtitles: "Subtitles"
             }
         }
     }
@@ -67,24 +73,47 @@ final class EditorProject {
     private(set) var music: MusicTrack?
     private(set) var normalization = Normalization()
     private(set) var titles: [TitleOverlay] = []
-    /// At most one of a title and an overlay is selected.
+    /// At most one of a title, an overlay and a subtitle is selected.
     var selectedTitleID: TitleOverlay.ID? {
-        didSet { if selectedTitleID != nil { selectedOverlayID = nil } }
+        didSet { if selectedTitleID != nil { selectedOverlayID = nil; selectedSubtitleID = nil; selectedVoiceOverID = nil } }
     }
     private(set) var overlays: [Overlay] = []
-    var selectedOverlayID: Overlay.ID? {
-        didSet { if selectedOverlayID != nil { selectedTitleID = nil } }
+    /// Subtitles, chapter markers and the subtitle look.
+    private(set) var captions = Captions()
+    var subtitles: [Subtitle] { captions.subtitles }
+    var chapters: [Chapter] { captions.chapters }
+    var selectedSubtitleID: Subtitle.ID? {
+        didSet { if selectedSubtitleID != nil { selectedTitleID = nil; selectedOverlayID = nil; selectedVoiceOverID = nil } }
     }
-    /// Timeline seconds where an overlay picked in the importer is placed.
+    /// Narration on its own lane, and how the other sound makes room for it.
+    private(set) var voiceOvers: [VoiceOver] = []
+    private(set) var ducking = Ducking()
+    var selectedVoiceOverID: VoiceOver.ID? {
+        didSet {
+            if selectedVoiceOverID != nil { selectedTitleID = nil; selectedOverlayID = nil; selectedSubtitleID = nil }
+        }
+    }
+    var selectedOverlayID: Overlay.ID? {
+        didSet { if selectedOverlayID != nil { selectedTitleID = nil; selectedSubtitleID = nil; selectedVoiceOverID = nil } }
+    }
+    /// Timeline seconds where an overlay or voice-over picked in the importer is placed.
     private var overlayInsertTime = 0.0
     let analyses = AudioAnalysisStore()
     var selectedClipID: Clip.ID?
     private(set) var isLoading = false
+    /// Longer background work the window shows with a progress bar (e.g. reversing a clip).
+    struct Activity: Equatable {
+        var message: String
+        /// 0...1, or nil while unknown.
+        var progress: Double?
+    }
+    private(set) var activity: Activity?
     var errorMessage: String?
     var isImporterPresented = false
     /// Whether files picked in the importer replace or extend the project.
     private(set) var importMode: ImportMode = .replace
     var isExportPresented = false
+    var isGIFExportPresented = false
     var inspectorTab: InspectorTab = .video
 
     /// Where the playhead should go once playback has been rebuilt after an edit.
@@ -103,12 +132,17 @@ final class EditorProject {
 
     /// Chosen output size; `nil` follows the largest clip.
     var outputSize: OutputSize? {
-        didSet { if outputSize != oldValue { changeCount += 1 } }
+        didSet { if outputSize != oldValue { changeCount += 1; revision += 1 } }
     }
     /// Chosen output frame rate; `nil` follows the largest clip.
     var outputFrameRate: Double? {
-        didSet { if outputFrameRate != oldValue { changeCount += 1 } }
+        didSet { if outputFrameRate != oldValue { changeCount += 1; revision += 1 } }
     }
+    /// Goes up with every change, undo and redo (unlike `changeCount`, never back): autosave
+    /// writes when it differs from the revision it wrote last.
+    private(set) var revision = 0
+    /// Called with the project file after it was opened or saved (for Open Recent).
+    @ObservationIgnored var onProjectFileUsed: ((URL) -> Void)?
 
     /// Where the project was last saved or opened from; nil for a new project.
     private(set) var projectURL: URL?
@@ -138,11 +172,13 @@ final class EditorProject {
                     format: clips.isEmpty ? nil : outputFormat,
                     musicID: music?.id, musicLoops: music?.loops ?? false,
                     speeds: clips.map(\.speed), transitions: clips.map(\.transition),
-                    overlays: overlays.map { OverlayTiming(id: $0.id, start: $0.start, range: $0.clip.sourceRange) })
+                    overlays: overlays.map { OverlayTiming(id: $0.id, start: $0.start, range: $0.clip.sourceRange) },
+                    media: clips.map(\.asset.url), freezes: clips.map(\.freezeDuration),
+                    voiceOvers: voiceOvers.map { OverlayTiming(id: $0.id, start: $0.start, range: $0.sourceRange) })
     }
 
     var videoKey: VideoKey {
-        VideoKey(clips: clips.map(\.video), titles: titles, overlayLayouts: overlays.map(\.layout),
+        VideoKey(clips: clips.map(\.video), titles: snapshot.renderedTitles, overlayLayouts: overlays.map(\.layout),
                  overlayPictures: overlays.map(\.clip.video))
     }
 
@@ -151,7 +187,8 @@ final class EditorProject {
     var audioKey: AudioKey {
         AudioKey(clips: clips.map(\.audio), ranges: clips.map(\.sourceRange), music: music?.audio,
                  overlays: overlays.map(\.clip.audio),
-                 normalization: normalization, analysisRevision: analyses.revision)
+                 normalization: normalization, analysisRevision: analyses.revision,
+                 voiceOvers: voiceOvers.map(\.audio), ducking: ducking)
     }
 
     /// Whether any audio differs from the sources, which rules out a lossless export.
@@ -159,7 +196,8 @@ final class EditorProject {
 
     /// Everything export needs, captured at one moment.
     var snapshot: ProjectSnapshot {
-        ProjectSnapshot(clips: clips, music: music, normalization: normalization, titles: titles, overlays: overlays)
+        ProjectSnapshot(clips: clips, music: music, normalization: normalization, titles: titles, overlays: overlays,
+                        captions: captions, voiceOvers: voiceOvers, ducking: ducking)
     }
 
     /// The segment playing at `time` on the joined timeline (the incoming one during a transition).
@@ -191,6 +229,11 @@ final class EditorProject {
             if let url = urls.first { await setMusic(url: url) }
         } else if importMode == .overlay {
             for url in urls { await addOverlay(url: url, at: overlayInsertTime) }
+        } else if importMode == .voiceOver {
+            var time = overlayInsertTime
+            for url in urls {
+                if let added = await addVoiceOver(url: url, at: time) { time = added.end }
+            }
         } else if importMode == .replace, let projectFile = urls.first(where: ProjectFile.isProjectFile) {
             await openProject(at: projectFile)
         } else {
@@ -232,7 +275,7 @@ final class EditorProject {
         if !loaded.isEmpty {
             recordUndo(mode == .replace ? "Open" : "Add Clips")
             switch mode {
-            case .replace, .music, .overlay:
+            case .replace, .music, .overlay, .voiceOver:
                 projectURL = nil
                 clips = loaded
                 overlays = []
@@ -241,6 +284,11 @@ final class EditorProject {
                 normalization = Normalization()
                 titles = []
                 selectedTitleID = nil
+                captions = Captions()
+                selectedSubtitleID = nil
+                voiceOvers = []
+                ducking = Ducking()
+                selectedVoiceOverID = nil
                 markIn = nil
                 markOut = nil
                 outputSize = nil
@@ -309,7 +357,7 @@ final class EditorProject {
 
     /// Cuts off everything before the frame at `time` (timeline time) in the clip under it.
     func trimStart(at time: CMTime) {
-        guard let segment = segment(at: time) else { return }
+        guard let segment = segment(at: time), !segment.clip.isFreezeFrame else { return }
         let clip = segment.clip
         trim(clip.id, to: clip.range(clip.sourceRange, withStart: segment.sourceTime(at: time)), showing: .start)
     }
@@ -317,14 +365,14 @@ final class EditorProject {
     /// Cuts off everything after the frame at `time` (timeline time) in the clip under it;
     /// that frame stays the clip's last.
     func trimEnd(at time: CMTime) {
-        guard let segment = segment(at: time) else { return }
+        guard let segment = segment(at: time), !segment.clip.isFreezeFrame else { return }
         let clip = segment.clip
         let end = segment.sourceTime(at: time) + clip.frameDuration
         trim(clip.id, to: clip.range(clip.sourceRange, withEnd: end), showing: .end)
     }
 
     func resetTrim(_ id: Clip.ID) {
-        guard let clip = clips.first(where: { $0.id == id }) else { return }
+        guard let clip = clips.first(where: { $0.id == id }), !clip.isFreezeFrame else { return }
         trim(id, to: clip.defaultRange)
     }
 
@@ -341,7 +389,14 @@ final class EditorProject {
             overlays: overlays.map { ProjectFile.OverlayEntry(id: $0.id, clip: .init($0.clip, projectDirectory: directory),
                                                               start: $0.start, layout: $0.layout) },
             outputSize: outputSize,
-            outputFrameRate: outputFrameRate)
+            outputFrameRate: outputFrameRate,
+            captions: captions.isEmpty && captions.style == SubtitleStyle() ? nil : captions,
+            voiceOvers: voiceOvers.isEmpty ? nil : voiceOvers.map {
+                ProjectFile.VoiceOverEntry(id: $0.id, media: .init($0.url, projectDirectory: directory), start: $0.start,
+                                           sourceStart: .init($0.sourceRange.start),
+                                           sourceDuration: .init($0.sourceRange.duration), audio: $0.audio)
+            },
+            ducking: ducking == Ducking() ? nil : ducking)
     }
 
     /// Writes the project to `url` and makes it the project's file.
@@ -351,11 +406,33 @@ final class EditorProject {
         try encoder.encode(projectFile(relativeTo: url.deletingLastPathComponent())).write(to: url, options: .atomic)
         projectURL = url
         savedChangeCount = changeCount
+        onProjectFileUsed?(url)
+    }
+
+    /// The project as JSON for autosave: media paths relative to the project's own folder.
+    func autosaveData() throws -> Data {
+        try JSONEncoder().encode(projectFile(relativeTo: projectURL?.deletingLastPathComponent()))
     }
 
     /// Replaces the project with the one saved at `url`. Media that can't be found is left out
     /// and reported; undo history starts afresh.
     func openProject(at url: URL) async {
+        if await loadProject(at: url, mediaDirectory: url.deletingLastPathComponent(), projectURL: url, isRecovery: false) {
+            onProjectFileUsed?(url)
+        }
+    }
+
+    /// Restores an autosaved copy (after a crash). It belongs to `originalURL` (nil for an
+    /// untitled project) and counts as unsaved.
+    func recoverProject(from url: URL, originalURL: URL?) async {
+        await loadProject(at: url, mediaDirectory: originalURL?.deletingLastPathComponent(), projectURL: originalURL,
+                          isRecovery: true)
+    }
+
+    /// Loads a project file; relative media paths are resolved against `mediaDirectory`.
+    /// Returns false when the file couldn't be read at all.
+    @discardableResult
+    private func loadProject(at url: URL, mediaDirectory: URL?, projectURL: URL?, isRecovery: Bool) async -> Bool {
         isLoading = true
         defer { isLoading = false }
         let scoped = url.startAccessingSecurityScopedResource()
@@ -375,10 +452,10 @@ final class EditorProject {
             file = decoded
         } catch {
             errorMessage = "“\(url.lastPathComponent)”: \(error.localizedDescription)"
-            return
+            return false
         }
 
-        let directory = url.deletingLastPathComponent()
+        let directory = mediaDirectory
         var problems: [String] = []
         func load(_ entry: ProjectFile.ClipEntry) async -> Clip? {
             guard let mediaURL = entry.media.resolve(projectDirectory: directory) else {
@@ -387,6 +464,12 @@ final class EditorProject {
             }
             do {
                 var clip = try await Clip.load(from: mediaURL)
+                if entry.reversed == true, !clip.isStill {
+                    activity = Activity(message: "Reversing “\(clip.name)”…", progress: nil)
+                    defer { activity = nil }
+                    let url = try await ReversedMovie.movie(for: clip.url, asset: clip.sourceAsset)
+                    clip = clip.reversing(with: AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true]))
+                }
                 entry.apply(to: &clip)
                 return clip
             } catch {
@@ -423,11 +506,33 @@ final class EditorProject {
             loadedOverlays.append(overlay)
         }
 
+        var loadedVoiceOvers: [VoiceOver] = []
+        for entry in file.voiceOvers ?? [] {
+            guard let mediaURL = entry.media.resolve(projectDirectory: directory) else {
+                problems.append("“\(entry.media.fileName)” is missing (\(entry.media.path))")
+                continue
+            }
+            do {
+                var voiceOver = try await VoiceOver.load(from: mediaURL, id: entry.id, start: entry.start)
+                voiceOver.sourceRange = CMTimeRange(start: entry.sourceStart.cmTime, duration: entry.sourceDuration.cmTime)
+                    .intersection(CMTimeRange(start: .zero, duration: voiceOver.fileDuration))
+                voiceOver.audio = entry.audio
+                loadedVoiceOvers.append(voiceOver)
+            } catch {
+                problems.append("“\(entry.media.fileName)”: \(error.localizedDescription)")
+            }
+        }
+
         clips = loadedClips
         music = loadedMusic
+        voiceOvers = loadedVoiceOvers
+        ducking = file.ducking ?? Ducking()
+        selectedVoiceOverID = nil
         normalization = file.normalization
         titles = file.titles
         overlays = loadedOverlays
+        captions = file.captions ?? Captions()
+        selectedSubtitleID = nil
         outputSize = file.outputSize
         outputFrameRate = file.outputFrameRate
         selectedClipID = clips.first?.id
@@ -438,15 +543,19 @@ final class EditorProject {
         clampTimedItems()
         undoStack.removeAll()
         redoStack.removeAll()
-        projectURL = url
+        self.projectURL = projectURL
         changeCount = 0
-        // With media missing the project differs from its file: saving is worth offering.
-        savedChangeCount = problems.isEmpty ? 0 : Int.min
+        revision += 1
+        // With media missing the project differs from its file: saving is worth offering. A
+        // recovered project hasn't been saved at all.
+        savedChangeCount = problems.isEmpty && !isRecovery ? 0 : Int.min
         pendingPlayhead = .zero
         for clip in clips + overlays.map(\.clip) where clip.hasAudio { analyses.request(clip.url) }
+        for voiceOver in voiceOvers { analyses.request(voiceOver.url) }
         if let music { analyses.request(music.url) }
         errorMessage = problems.isEmpty ? nil
             : "Some media could not be opened and was left out:\n" + problems.joined(separator: "\n")
+        return true
     }
 
     /// Treats the current state as dealt with (saved, or the user chose not to save it).
@@ -461,9 +570,14 @@ final class EditorProject {
         normalization = Normalization()
         titles = []
         overlays = []
+        captions = Captions()
+        voiceOvers = []
+        ducking = Ducking()
+        selectedVoiceOverID = nil
         selectedClipID = nil
         selectedTitleID = nil
         selectedOverlayID = nil
+        selectedSubtitleID = nil
         markIn = nil
         markOut = nil
         outputSize = nil
@@ -473,12 +587,21 @@ final class EditorProject {
         projectURL = nil
         changeCount = 0
         savedChangeCount = 0
+        revision += 1
         errorMessage = nil
     }
 
     /// Keeps titles and overlays inside the timeline (after media went missing, say).
     private func clampTimedItems() {
         let total = totalDuration.seconds
+        for index in captions.subtitles.indices {
+            let duration = min(max(captions.subtitles[index].duration, Subtitle.minDuration), max(total, Subtitle.minDuration))
+            captions.subtitles[index].duration = duration
+            captions.subtitles[index].start = min(max(captions.subtitles[index].start, 0), max(total - duration, 0))
+        }
+        for index in captions.chapters.indices {
+            captions.chapters[index].time = min(max(captions.chapters[index].time, 0), max(total, 0))
+        }
         for index in titles.indices {
             let duration = min(max(titles[index].duration, TitleOverlay.minDuration), max(total, TitleOverlay.minDuration))
             titles[index].duration = duration
@@ -503,6 +626,7 @@ final class EditorProject {
         guard let segment = segment(at: time),
               let index = clips.firstIndex(where: { $0.id == segment.id }) else { return false }
         let clip = segment.clip
+        guard !clip.isFreezeFrame else { return false }
         let cut = clip.snappedToFrame(segment.sourceTime(at: time))
         guard cut - clip.sourceRange.start >= clip.frameDuration,
               clip.sourceRange.end - cut >= clip.frameDuration else { return false }
@@ -575,6 +699,16 @@ final class EditorProject {
                 continue
             }
             changed = true
+            if let freeze = clip.freezeDuration {
+                // A freeze frame gets shorter by what is cut from it.
+                let remaining = freeze - (cutEnd - cutStart).seconds
+                if remaining >= Clip.freezeRange.lowerBound {
+                    var shortened = clip
+                    shortened.freezeDuration = remaining
+                    result.append(shortened)
+                }
+                continue
+            }
             let sourceA = cutStart == segment.start ? clip.sourceRange.start : clip.snappedToFrame(segment.sourceTime(at: cutStart))
             let sourceB = cutEnd == segment.end ? clip.sourceRange.end : clip.snappedToFrame(segment.sourceTime(at: cutEnd))
             let before = CMTimeRange(start: clip.sourceRange.start, end: sourceA)
@@ -599,6 +733,8 @@ final class EditorProject {
         guard changed else { return }
         recordUndo("Ripple Delete")
         titles.removeAll { $0.start >= range.start.seconds - 1e-6 && $0.end <= range.end.seconds + 1e-6 }
+        captions.subtitles.removeAll { $0.start >= range.start.seconds - 1e-6 && $0.end <= range.end.seconds + 1e-6 }
+        captions.chapters.removeAll { $0.time >= range.start.seconds - 1e-6 && $0.time < range.end.seconds - 1e-6 }
         clips = result
         remapTitles(from: old)
         if let id = selectedClipID, !clips.contains(where: { $0.id == id }) {
@@ -613,7 +749,7 @@ final class EditorProject {
     /// delete, speed, transitions). A title keeps its length unless part of what it covered was
     /// removed; one whose clip was removed lands where that clip used to start.
     private func remapTitles(from old: [Segment]) {
-        guard !titles.isEmpty || !overlays.isEmpty, !old.isEmpty else { return }
+        guard !titles.isEmpty || !overlays.isEmpty || !captions.isEmpty || !voiceOvers.isEmpty, !old.isEmpty else { return }
         let new = segments
         let total = max(totalDuration.seconds, 0)
 
@@ -659,6 +795,95 @@ final class EditorProject {
             titles[index].start = min(max(start, 0), max(total - duration, 0))
             titles[index].duration = duration
         }
+
+        for index in captions.subtitles.indices {
+            let subtitle = captions.subtitles[index]
+            let start = map(subtitle.start)
+            let span = map(max(subtitle.end - 1e-4, subtitle.start)) + 1e-4 - start
+            var duration = subtitle.duration
+            if span > 0, span < duration - 1e-3 { duration = max(span, Subtitle.minDuration) }
+            duration = min(duration, max(total, Subtitle.minDuration))
+            captions.subtitles[index].start = min(max(start, 0), max(total - duration, 0))
+            captions.subtitles[index].duration = duration
+        }
+        for index in captions.chapters.indices {
+            captions.chapters[index].time = min(max(map(captions.chapters[index].time), 0), total)
+        }
+        for index in voiceOvers.indices {
+            voiceOvers[index].start = min(max(map(voiceOvers[index].start), 0), max(total - VoiceOver.minDuration, 0))
+        }
+    }
+
+    // MARK: Freeze frame and reverse
+
+    /// Holds the frame under `time` (timeline time) for `duration` seconds: the clip is split
+    /// there and a freeze frame inserted between the parts (before or after the clip when `time`
+    /// is at one of its edges). Returns the freeze frame's id.
+    @discardableResult
+    func freezeFrame(at time: CMTime, duration: Double = 2) -> Clip.ID? {
+        guard let segment = segment(at: time),
+              let index = clips.firstIndex(where: { $0.id == segment.id }) else { return nil }
+        let clip = segment.clip
+        var frameStart = clip.snappedToFrame(segment.sourceTime(at: min(time, segment.end)))
+        frameStart = min(max(frameStart, clip.sourceRange.start), clip.sourceRange.end - clip.frameDuration)
+        var freeze = clip
+        freeze.id = UUID()
+        freeze.sourceRange = CMTimeRange(start: frameStart, duration: clip.frameDuration)
+        freeze.freezeDuration = min(max(duration, Clip.freezeRange.lowerBound), Clip.freezeRange.upperBound)
+        freeze.speed = 1
+        freeze.transition = nil
+        freeze.video.fadeIn = 0
+        freeze.video.fadeOut = 0
+        freeze.audio = AudioSettings()
+
+        recordUndo("Freeze Frame")
+        let old = segments
+        if clip.isFreezeFrame {
+            clips.insert(freeze, at: index + 1)
+        } else if frameStart - clip.sourceRange.start < clip.frameDuration {
+            clips.insert(freeze, at: index)
+        } else if clip.sourceRange.end - (frameStart + clip.frameDuration) < clip.frameDuration {
+            clips.insert(freeze, at: index + 1)
+        } else {
+            // The frame shown stays the last of the left part and the first of the right part.
+            let (left, right) = Self.split(clip, keeping: CMTimeRange(start: clip.sourceRange.start, end: frameStart),
+                                           and: CMTimeRange(start: frameStart, end: clip.sourceRange.end))
+            clips[index] = left
+            clips.insert(contentsOf: [freeze, right], at: index + 1)
+        }
+        selectedClipID = freeze.id
+        selectedTitleID = nil
+        selectedOverlayID = nil
+        remapTitles(from: old)
+        pendingPlayhead = segments.first { $0.id == freeze.id }?.start
+        return freeze.id
+    }
+
+    /// Plays a clip backwards (or forwards again). The reversed copy is written first, with
+    /// progress shown in the window; the clip keeps showing the same part of its source.
+    func setReversed(_ id: Clip.ID, _ reversed: Bool) async {
+        guard let clip = clips.first(where: { $0.id == id }), clip.isReversed != reversed, !clip.isStill else { return }
+        var reversedAsset: AVURLAsset?
+        if reversed {
+            activity = Activity(message: "Reversing “\(clip.name)”…", progress: 0)
+            defer { activity = nil }
+            do {
+                let url = try await ReversedMovie.movie(for: clip.url, asset: clip.sourceAsset) { fraction in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.activity != nil else { return }
+                        self.activity?.progress = fraction
+                    }
+                }
+                reversedAsset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+            } catch {
+                errorMessage = "“\(clip.name)”: \(error.localizedDescription)"
+                return
+            }
+        }
+        // The clip may have changed or gone while the copy was written.
+        guard let index = clips.firstIndex(where: { $0.id == id }), clips[index].isReversed != reversed else { return }
+        recordUndo(reversed ? "Reverse Clip" : "Play Forward")
+        clips[index] = clips[index].reversing(with: reversedAsset)
     }
 
     // MARK: Clip settings
@@ -674,7 +899,11 @@ final class EditorProject {
         guard settings != ClipSettings(clips[index]) else { return }
         if let undoName { recordUndo(undoName) }
         let old = segments
+        if let freeze = settings.freezeDuration {
+            settings.freezeDuration = min(max(freeze, Clip.freezeRange.lowerBound), Clip.freezeRange.upperBound)
+        }
         let movesTimeline = settings.speed != clips[index].speed || settings.transition != clips[index].transition
+            || settings.freezeDuration != clips[index].freezeDuration
         settings.apply(to: &clips[index])
         if movesTimeline { remapTitles(from: old) }
     }
@@ -750,6 +979,18 @@ final class EditorProject {
         layout.opacity = min(max(layout.opacity, 0), 1)
         layout.fadeIn = max(layout.fadeIn, 0)
         layout.fadeOut = max(layout.fadeOut, 0)
+        if let frames = layout.keyframes {
+            layout.keyframes = frames.map { frame in
+                var frame = frame
+                frame.width = min(max(frame.width, OverlayLayout.widthRange.lowerBound), OverlayLayout.widthRange.upperBound)
+                frame.centerX = min(max(frame.centerX, 0), 1)
+                frame.centerY = min(max(frame.centerY, 0), 1)
+                frame.opacity = min(max(frame.opacity, 0), 1)
+                frame.time = max(frame.time, 0)
+                return frame
+            }.sorted { $0.time < $1.time }
+            if layout.keyframes?.isEmpty == true { layout.keyframes = nil }
+        }
         overlay.layout = layout
 
         guard overlay.start != original.start || overlay.layout != original.layout
@@ -812,6 +1053,210 @@ final class EditorProject {
         if selectedTitleID == id { selectedTitleID = nil }
     }
 
+    // MARK: Voice-overs
+
+    var selectedVoiceOver: VoiceOver? { voiceOvers.first { $0.id == selectedVoiceOverID } }
+
+    /// Asks for audio files to place as voice-overs at `time` (timeline seconds), one after the other.
+    func requestVoiceOverImport(at time: Double) {
+        overlayInsertTime = time
+        requestImport(.voiceOver)
+    }
+
+    /// Places an audio file (or a movie's sound) as a voice-over at `time`, cut off where the
+    /// video ends, and selects it.
+    @discardableResult
+    func addVoiceOver(url: URL, at time: Double, undoName: String = "Add Voice-over") async -> VoiceOver? {
+        let total = totalDuration.seconds
+        guard total >= VoiceOver.minDuration else { return nil }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        var voiceOver: VoiceOver
+        do {
+            voiceOver = try await VoiceOver.load(from: url, start: min(max(time, 0), total - VoiceOver.minDuration))
+        } catch {
+            errorMessage = "“\(url.lastPathComponent)”: \(error.localizedDescription)"
+            return nil
+        }
+        let room = total - voiceOver.start
+        if voiceOver.duration > room { voiceOver.sourceRange.duration = Timecode.time(seconds: room) }
+        recordUndo(undoName)
+        voiceOvers.append(voiceOver)
+        selectedVoiceOverID = voiceOver.id
+        analyses.request(url)
+        errorMessage = nil
+        return voiceOver
+    }
+
+    /// Changes a voice-over; undo works as for `updateClip(_:undoName:_:)`. Its timing is kept
+    /// inside the video and the file.
+    func updateVoiceOver(_ id: VoiceOver.ID, undoName: String?, _ change: (inout VoiceOver) -> Void) {
+        guard let index = voiceOvers.firstIndex(where: { $0.id == id }) else { return }
+        let old = voiceOvers[index]
+        var voiceOver = old
+        change(&voiceOver)
+        let total = totalDuration.seconds
+        let minimum = Timecode.time(seconds: VoiceOver.minDuration)
+        var range = voiceOver.sourceRange.intersection(CMTimeRange(start: .zero, duration: voiceOver.fileDuration))
+        if range.duration < minimum {
+            range = CMTimeRange(start: min(range.start, voiceOver.fileDuration - minimum), duration: minimum)
+        }
+        voiceOver.sourceRange = range
+        voiceOver.start = min(max(voiceOver.start, 0), max(total - VoiceOver.minDuration, 0))
+        let room = Timecode.time(seconds: max(total - voiceOver.start, VoiceOver.minDuration))
+        if voiceOver.sourceRange.duration > room { voiceOver.sourceRange.duration = room }
+        voiceOver.audio.gainDB = min(max(voiceOver.audio.gainDB, AudioSettings.gainRange.lowerBound),
+                                     AudioSettings.gainRange.upperBound)
+        guard voiceOver.start != old.start || voiceOver.sourceRange != old.sourceRange || voiceOver.audio != old.audio
+        else { return }
+        if let undoName { recordUndo(undoName) }
+        voiceOvers[index] = voiceOver
+    }
+
+    func removeVoiceOver(_ id: VoiceOver.ID) {
+        guard let index = voiceOvers.firstIndex(where: { $0.id == id }) else { return }
+        recordUndo("Remove Voice-over")
+        voiceOvers.remove(at: index)
+        if selectedVoiceOverID == id { selectedVoiceOverID = nil }
+    }
+
+    func setDucking(_ value: Ducking, undoName: String?) {
+        var value = value
+        value.amountDB = min(max(value.amountDB, Ducking.amountRange.lowerBound), Ducking.amountRange.upperBound)
+        value.ramp = min(max(value.ramp, Ducking.rampRange.lowerBound), Ducking.rampRange.upperBound)
+        guard value != ducking else { return }
+        if let undoName { recordUndo(undoName) }
+        ducking = value
+    }
+
+    // MARK: Subtitles and chapters
+
+    var selectedSubtitle: Subtitle? { subtitles.first { $0.id == selectedSubtitleID } }
+
+    /// Adds a subtitle at `time` (timeline seconds), up to 2 seconds long, and selects it.
+    @discardableResult
+    func addSubtitle(at time: Double, text: String = "Subtitle") -> Subtitle.ID? {
+        let total = totalDuration.seconds
+        guard total > Subtitle.minDuration else { return nil }
+        let start = min(max(time, 0), total - Subtitle.minDuration)
+        // Up to the next subtitle, so they don't overlap.
+        let next = subtitles.map(\.start).filter { $0 > start + 1e-6 }.min() ?? total
+        let duration = max(min(2, next - start, total - start), Subtitle.minDuration)
+        recordUndo("Add Subtitle")
+        // One already showing at `start` ends there (subtitling while watching).
+        if let index = subtitles.firstIndex(where: { $0.start < start - 1e-6 && $0.end > start + 1e-6 }),
+           start - subtitles[index].start >= Subtitle.minDuration {
+            captions.subtitles[index].duration = start - subtitles[index].start
+        }
+        let subtitle = Subtitle(text: text, start: start, duration: duration)
+        captions.subtitles.append(subtitle)
+        captions.subtitles.sort { $0.start < $1.start }
+        selectedSubtitleID = subtitle.id
+        return subtitle.id
+    }
+
+    /// Changes a subtitle; undo works as for `updateTitle`. Timing is kept inside the video.
+    func updateSubtitle(_ id: Subtitle.ID, undoName: String?, _ change: (inout Subtitle) -> Void) {
+        guard let index = subtitles.firstIndex(where: { $0.id == id }) else { return }
+        var subtitle = subtitles[index]
+        change(&subtitle)
+        let total = max(totalDuration.seconds, Subtitle.minDuration)
+        subtitle.duration = min(max(subtitle.duration, Subtitle.minDuration), total)
+        subtitle.start = min(max(subtitle.start, 0), total - subtitle.duration)
+        guard subtitle != subtitles[index] else { return }
+        if let undoName { recordUndo(undoName) }
+        captions.subtitles[index] = subtitle
+        captions.subtitles.sort { $0.start < $1.start }
+    }
+
+    func removeSubtitle(_ id: Subtitle.ID) {
+        guard let index = subtitles.firstIndex(where: { $0.id == id }) else { return }
+        recordUndo("Remove Subtitle")
+        captions.subtitles.remove(at: index)
+        if selectedSubtitleID == id { selectedSubtitleID = nil }
+    }
+
+    func removeAllSubtitles() {
+        guard !subtitles.isEmpty else { return }
+        recordUndo("Remove All Subtitles")
+        captions.subtitles = []
+        selectedSubtitleID = nil
+    }
+
+    /// Adds the subtitles of an SRT file, shifted by `offset` seconds; those past the end of the
+    /// video are left out, the last one cut off at the end. Returns how many were added.
+    @discardableResult
+    func importSubtitles(from url: URL, offset: Double = 0) -> Int {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let data = try Data(contentsOf: url)
+            let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) ?? ""
+            let total = totalDuration.seconds
+            let parsed = try SRT.parse(text).compactMap { subtitle -> Subtitle? in
+                var subtitle = subtitle
+                subtitle.start += offset
+                guard subtitle.start < total - Subtitle.minDuration, subtitle.end > 0 else { return nil }
+                if subtitle.start < 0 {
+                    subtitle.duration += subtitle.start
+                    subtitle.start = 0
+                }
+                subtitle.duration = max(min(subtitle.duration, total - subtitle.start), Subtitle.minDuration)
+                return subtitle
+            }
+            guard !parsed.isEmpty else {
+                errorMessage = "“\(url.lastPathComponent)”: none of its subtitles fall within the video."
+                return 0
+            }
+            recordUndo("Import Subtitles")
+            captions.subtitles += parsed
+            captions.subtitles.sort { $0.start < $1.start }
+            selectedSubtitleID = parsed.first?.id
+            return parsed.count
+        } catch {
+            errorMessage = "“\(url.lastPathComponent)”: \(error.localizedDescription)"
+            return 0
+        }
+    }
+
+    func setSubtitleStyle(_ style: SubtitleStyle, undoName: String?) {
+        var style = style
+        style.size = min(max(style.size, SubtitleStyle.sizeRange.lowerBound), SubtitleStyle.sizeRange.upperBound)
+        guard style != captions.style else { return }
+        if let undoName { recordUndo(undoName) }
+        captions.style = style
+    }
+
+    /// Adds a chapter marker at `time` (timeline seconds), or returns the one already there.
+    @discardableResult
+    func addChapter(at time: Double, title: String? = nil) -> Chapter.ID? {
+        guard !isEmpty else { return nil }
+        let time = min(max(time, 0), totalDuration.seconds)
+        if let existing = chapters.first(where: { abs($0.time - time) < 0.01 }) { return existing.id }
+        recordUndo("Add Chapter")
+        let chapter = Chapter(title: title ?? "Chapter \(chapters.count + 1)", time: time)
+        captions.chapters.append(chapter)
+        captions.chapters.sort { $0.time < $1.time }
+        return chapter.id
+    }
+
+    func updateChapter(_ id: Chapter.ID, undoName: String?, _ change: (inout Chapter) -> Void) {
+        guard let index = chapters.firstIndex(where: { $0.id == id }) else { return }
+        var chapter = chapters[index]
+        change(&chapter)
+        chapter.time = min(max(chapter.time, 0), totalDuration.seconds)
+        guard chapter != chapters[index] else { return }
+        if let undoName { recordUndo(undoName) }
+        captions.chapters[index] = chapter
+        captions.chapters.sort { $0.time < $1.time }
+    }
+
+    func removeChapter(_ id: Chapter.ID) {
+        guard let index = chapters.firstIndex(where: { $0.id == id }) else { return }
+        recordUndo("Remove Chapter")
+        captions.chapters.remove(at: index)
+    }
+
     // MARK: Audio
 
     func setMusic(url: URL) async {
@@ -871,6 +1316,9 @@ final class EditorProject {
         let normalization: Normalization
         let titles: [TitleOverlay]
         let overlays: [Overlay]
+        let captions: Captions
+        let voiceOvers: [VoiceOver]
+        let ducking: Ducking
     }
 
     private var undoStack: [(name: String, snapshot: Snapshot)] = []
@@ -887,6 +1335,7 @@ final class EditorProject {
         redoStack.append((entry.name, currentSnapshot))
         restore(entry.snapshot)
         changeCount -= 1
+        revision += 1
     }
 
     func redo() {
@@ -894,11 +1343,12 @@ final class EditorProject {
         undoStack.append((entry.name, currentSnapshot))
         restore(entry.snapshot)
         changeCount += 1
+        revision += 1
     }
 
     private var currentSnapshot: Snapshot {
         Snapshot(clips: clips, selectedClipID: selectedClipID, music: music, normalization: normalization, titles: titles,
-                 overlays: overlays)
+                 overlays: overlays, captions: captions, voiceOvers: voiceOvers, ducking: ducking)
     }
 
     /// Records the current state for undo, e.g. when a slider drag begins.
@@ -910,6 +1360,7 @@ final class EditorProject {
         // The saved state was undone and is now dropped from redo: it can't be reached again.
         if changeCount < savedChangeCount { savedChangeCount = Int.min }
         changeCount += 1
+        revision += 1
         undoStack.append((name, currentSnapshot))
         if undoStack.count > Self.undoLimit { undoStack.removeFirst() }
         redoStack.removeAll()
@@ -922,6 +1373,11 @@ final class EditorProject {
         normalization = snapshot.normalization
         titles = snapshot.titles
         overlays = snapshot.overlays
+        captions = snapshot.captions
+        voiceOvers = snapshot.voiceOvers
+        ducking = snapshot.ducking
+        if let id = selectedVoiceOverID, !voiceOvers.contains(where: { $0.id == id }) { selectedVoiceOverID = nil }
+        if let id = selectedSubtitleID, !subtitles.contains(where: { $0.id == id }) { selectedSubtitleID = nil }
         if let id = selectedTitleID, !titles.contains(where: { $0.id == id }) { selectedTitleID = nil }
         if let id = selectedOverlayID, !overlays.contains(where: { $0.id == id }) { selectedOverlayID = nil }
     }
@@ -934,9 +1390,16 @@ struct ProjectSnapshot {
     var normalization = Normalization()
     var titles: [TitleOverlay] = []
     var overlays: [Overlay] = []
+    var captions = Captions()
+    var voiceOvers: [VoiceOver] = []
+    var ducking = Ducking()
+
+    /// Titles and burnt-in subtitles, as the renderer draws them.
+    var renderedTitles: [TitleOverlay] { titles + captions.burntInTitles }
 
     var hasAudioChanges: Bool {
-        music != nil || normalization.isEnabled || clips.contains { !$0.audio.isNeutral || $0.speed != 1 }
+        music != nil || normalization.isEnabled || !voiceOvers.isEmpty
+            || clips.contains { !$0.audio.isNeutral || $0.speed != 1 || $0.isReversed || $0.isFreezeFrame }
             || overlays.contains(where: \.isAudible)
             || clips.indices.contains { TimelineLayout.transitionDuration(after: $0, in: clips) > 0 }
     }
@@ -944,7 +1407,8 @@ struct ProjectSnapshot {
     /// Whether the picture differs from the sources (processing, speed, transitions or titles),
     /// which rules out a lossless export.
     var hasVideoChanges: Bool {
-        !titles.isEmpty || !overlays.isEmpty || clips.contains { !$0.video.isNeutral || $0.speed != 1 }
+        !renderedTitles.isEmpty || !overlays.isEmpty
+            || clips.contains { !$0.video.isNeutral || $0.speed != 1 || $0.isReversed || $0.isFreezeFrame }
             || clips.indices.contains { TimelineLayout.transitionDuration(after: $0, in: clips) > 0 }
     }
 }
@@ -955,12 +1419,15 @@ struct ClipSettings: Equatable {
     var video: VideoSettings
     var speed: Double
     var transition: Transition?
+    /// Only for freeze frames: how long the frame is held. Setting it on another clip does nothing.
+    var freezeDuration: Double?
 
     init(_ clip: Clip) {
         audio = clip.audio
         video = clip.video
         speed = clip.speed
         transition = clip.transition
+        freezeDuration = clip.freezeDuration
     }
 
     func apply(to clip: inout Clip) {
@@ -968,5 +1435,6 @@ struct ClipSettings: Equatable {
         clip.video = video
         clip.speed = speed
         clip.transition = transition
+        if clip.isFreezeFrame, let freezeDuration { clip.freezeDuration = freezeDuration }
     }
 }

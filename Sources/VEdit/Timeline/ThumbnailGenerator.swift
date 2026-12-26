@@ -7,6 +7,8 @@ import Observation
 @Observable
 final class ThumbnailGenerator {
     struct Request: Hashable {
+        /// The media the thumbnails come from (a clip's reversed copy differs from its source).
+        let media: URL
         let count: Int
         let tileWidth: Double
         let tileHeight: Double

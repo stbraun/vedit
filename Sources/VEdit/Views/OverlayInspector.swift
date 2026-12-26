@@ -42,6 +42,13 @@ struct OverlayInspector: View {
         .formStyle(.grouped)
     }
 
+    /// Seconds into the overlay at the playhead (kept inside it), and how close counts as "at a keyframe".
+    private func offset(in overlay: Overlay) -> Double {
+        min(max(player.currentTime.seconds - overlay.start, 0), overlay.duration)
+    }
+
+    private var keyframeTolerance: Double { 0.5 / max(project.outputFormat.frameRate, 1) }
+
     @ViewBuilder
     private func editor(_ overlay: Overlay) -> some View {
         let layout = overlay.layout
@@ -50,14 +57,24 @@ struct OverlayInspector: View {
         let total = max(project.totalDuration.seconds, Overlay.minDuration)
         let size = project.outputFormat.size
         let outputAspect = Double(size.width) / Double(max(size.height, 1))
+        let time = offset(in: overlay)
+        let tolerance = keyframeTolerance
+        // As seen at the playhead; with keyframes, changes set the keyframe there.
+        let current = layout.values(at: time)
 
         Section("Placement – \(overlay.name)") {
             LabeledContent("Presets") {
                 HStack(spacing: 4) {
                     ForEach(OverlayLayout.Preset.allCases) { preset in
                         Button {
-                            project.updateOverlay(overlay.id, undoName: "Place Overlay") {
-                                $0.layout.apply(preset, aspect: overlay.clip.aspectRatio, outputAspect: outputAspect)
+                            project.updateOverlay(overlay.id, undoName: "Place Overlay") { overlay in
+                                var placed = overlay.layout.resolved(at: time)
+                                placed.apply(preset, aspect: overlay.clip.aspectRatio, outputAspect: outputAspect)
+                                overlay.layout.update(at: time, tolerance: tolerance) {
+                                    $0.centerX = placed.centerX
+                                    $0.centerY = placed.centerY
+                                    $0.width = placed.width
+                                }
                             }
                         } label: {
                             Image(systemName: preset.systemImage)
@@ -67,14 +84,24 @@ struct OverlayInspector: View {
                 }
                 .buttonStyle(.borderless)
             }
-            slider("Size", layout.width, OverlayLayout.widthRange, percent, reset: nil, overlay) { $0.layout.width = $1 }
-            slider("Horizontal", layout.centerX, 0...1, percent, reset: 0.5, overlay) { $0.layout.centerX = $1 }
-            slider("Vertical", layout.centerY, 0...1, percent, reset: 0.5, overlay) { $0.layout.centerY = $1 }
-            slider("Opacity", layout.opacity, 0...1, percent, reset: 1, overlay) { $0.layout.opacity = $1 }
+            slider("Size", current.width, OverlayLayout.widthRange, percent, reset: nil, overlay) { overlay, value in
+                overlay.layout.update(at: time, tolerance: tolerance) { $0.width = value }
+            }
+            slider("Horizontal", current.centerX, 0...1, percent, reset: 0.5, overlay) { overlay, value in
+                overlay.layout.update(at: time, tolerance: tolerance) { $0.centerX = value }
+            }
+            slider("Vertical", current.centerY, 0...1, percent, reset: 0.5, overlay) { overlay, value in
+                overlay.layout.update(at: time, tolerance: tolerance) { $0.centerY = value }
+            }
+            slider("Opacity", current.opacity, 0...1, percent, reset: 1, overlay) { overlay, value in
+                overlay.layout.update(at: time, tolerance: tolerance) { $0.opacity = value }
+            }
             Toggle("White frame", isOn: Binding(
                 get: { layout.border },
                 set: { border in project.updateOverlay(overlay.id, undoName: "Overlay Frame") { $0.layout.border = border } }))
         }
+        animationSection(overlay, time: time)
+        greenScreenSection(overlay)
         Section("Timing") {
             slider("Start", overlay.start, 0...max(total - Overlay.minDuration, 0.01), seconds, reset: nil, overlay) {
                 $0.start = $1
@@ -107,6 +134,92 @@ struct OverlayInspector: View {
                     .disabled(project.overlays.first?.id == overlay.id)
             }
             Button("Remove Overlay", role: .destructive) { project.removeOverlay(overlay.id) }
+        }
+    }
+
+    /// Keyframes: position, size and opacity change over time.
+    @ViewBuilder
+    private func animationSection(_ overlay: Overlay, time: Double) -> some View {
+        let layout = overlay.layout
+        let tolerance = keyframeTolerance
+        let inside = player.currentTime.seconds >= overlay.start - tolerance
+            && player.currentTime.seconds <= overlay.end + tolerance
+        Section("Animation") {
+            if let frames = layout.keyframes, !frames.isEmpty {
+                ForEach(Array(frames.enumerated()), id: \.offset) { index, frame in
+                    HStack {
+                        Image(systemName: "diamond.fill")
+                            .foregroundStyle(abs(frame.time - time) <= tolerance && inside ? Color.yellow : Color.secondary)
+                        Button(Timecode.rulerLabel(seconds: overlay.start + frame.time, showTenths: true)) {
+                            player.seek(toSeconds: overlay.start + frame.time)
+                        }
+                        .buttonStyle(.link)
+                        .monospacedDigit()
+                        Text(String(format: "%.0f %% · %.0f, %.0f", frame.width * 100, frame.centerX * 100, frame.centerY * 100))
+                            .font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        Button {
+                            project.updateOverlay(overlay.id, undoName: "Remove Keyframe") { $0.layout.removeKeyframe(at: index) }
+                        } label: {
+                            Image(systemName: "minus.circle")
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Remove this keyframe")
+                    }
+                }
+                Text("Changing the placement at the playhead sets a keyframe there.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                Text("Keyframes make the overlay move, grow or fade over time: add one, move the playhead, then change the placement.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            HStack {
+                Button("Add Keyframe at Playhead") {
+                    project.updateOverlay(overlay.id, undoName: "Add Keyframe") { $0.layout.addKeyframe(at: time, tolerance: tolerance) }
+                }
+                .disabled(!inside)
+                if layout.isAnimated {
+                    Button("Remove All") {
+                        project.updateOverlay(overlay.id, undoName: "Remove Keyframes") {
+                            $0.layout.removeAllKeyframes(keepingValuesAt: time)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Chroma key: makes a green or blue background transparent.
+    @ViewBuilder
+    private func greenScreenSection(_ overlay: Overlay) -> some View {
+        let percent = { (value: Double) in String(format: "%.0f %%", value * 100) }
+        Section("Green Screen") {
+            Toggle("Remove background colour", isOn: Binding(
+                get: { overlay.clip.video.chromaKey != nil },
+                set: { on in
+                    project.updateOverlay(overlay.id, undoName: on ? "Green Screen" : "No Green Screen") {
+                        $0.clip.video.chromaKey = on ? ChromaKey() : nil
+                    }
+                }))
+            if let key = overlay.clip.video.chromaKey {
+                Picker("Background", selection: Binding(
+                    get: { key.color },
+                    set: { color in project.updateOverlay(overlay.id, undoName: "Key Colour") { $0.clip.video.chromaKey?.color = color } })) {
+                    ForEach(ChromaKey.KeyColor.allCases) { Text($0.title).tag($0) }
+                }
+                slider("Tolerance", key.tolerance, 0...1, percent, reset: ChromaKey().tolerance, overlay) {
+                    $0.clip.video.chromaKey?.tolerance = $1
+                }
+                slider("Softness", key.softness, 0...1, percent, reset: ChromaKey().softness, overlay) {
+                    $0.clip.video.chromaKey?.softness = $1
+                }
+                slider("Spill removal", key.spillSuppression, 0...1, percent, reset: ChromaKey().spillSuppression, overlay) {
+                    $0.clip.video.chromaKey?.spillSuppression = $1
+                }
+            } else {
+                Text("For footage filmed in front of a green or blue screen: the background disappears and the video below shows.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
         }
     }
 

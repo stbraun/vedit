@@ -31,22 +31,24 @@ struct ClipStripView: View {
 
     private let handleWidth: CGFloat = 10
     /// Pixels per second of *source* time (the clip's speed stretches or squeezes it).
-    private var sourceScale: Double { pixelsPerSecond / clip.speed }
+    private var sourceScale: Double { pixelsPerSecond / clip.rate }
 
     var body: some View {
         let width = max(range.duration.seconds * sourceScale, 2)
         let tileWidth = max(height * clip.aspectRatio, 16)
-        // A still shows one picture, repeated; a movie's thumbnails cover the whole source.
-        let fullWidth = clip.isStill ? width : max(clip.duration.seconds * sourceScale, 1)
-        let count = clip.isStill ? 1 : min(max(Int((fullWidth / tileWidth).rounded(.up)), 1), 300)
-        let stride = clip.isStill ? tileWidth : fullWidth / Double(count)
+        let single = clip.showsSinglePicture
+        // A still or freeze frame shows one picture, repeated; a movie's thumbnails cover the whole source.
+        let fullWidth = single ? width : max(clip.duration.seconds * sourceScale, 1)
+        let count = single ? 1 : min(max(Int((fullWidth / tileWidth).rounded(.up)), 1), 300)
+        let stride = single ? tileWidth : fullWidth / Double(count)
         let request = ThumbnailGenerator.Request(
-            count: count, tileWidth: stride, tileHeight: height,
-            rangeStart: 0, rangeDuration: clip.isStill ? 0.1 : clip.duration.seconds)
+            media: clip.asset.url, count: count, tileWidth: stride, tileHeight: height,
+            rangeStart: clip.isFreezeFrame ? range.start.seconds : 0,
+            rangeDuration: clip.isFreezeFrame ? 0.02 : clip.isStill ? 0.1 : clip.duration.seconds)
 
         VStack(spacing: 0) {
             Group {
-                if clip.isStill {
+                if single {
                     stillRow(width: width, tileWidth: tileWidth, request: request)
                 } else {
                     thumbnailRow(count: count, stride: stride, fullWidth: fullWidth, request: request)
@@ -65,8 +67,8 @@ struct ClipStripView: View {
                 .strokeBorder(isSelected ? Color.accentColor : Color.white.opacity(0.3),
                               lineWidth: isSelected ? 3 : 1)
         }
-        .overlay(alignment: .leading) { if width >= 3 * handleWidth { handle(.start) } }
-        .overlay(alignment: .trailing) { if width >= 3 * handleWidth { handle(.end) } }
+        .overlay(alignment: .leading) { if canTrim(width) { handle(.start) } }
+        .overlay(alignment: .trailing) { if canTrim(width) { handle(.end) } }
         .onHover { isHovering = $0 }
         .task(id: request) {
             // Debounce: resizing and zooming produce many requests in a row.
@@ -75,6 +77,9 @@ struct ClipStripView: View {
             await thumbnails.generate(request, asset: clip.asset)
         }
     }
+
+    /// Freeze frames have no handles: their length is set in the inspector.
+    private func canTrim(_ width: CGFloat) -> Bool { !clip.isFreezeFrame && width >= 3 * handleWidth }
 
     private func thumbnailRow(count: Int, stride: Double, fullWidth: Double,
                               request: ThumbnailGenerator.Request) -> some View {
@@ -120,9 +125,20 @@ struct ClipStripView: View {
             Color(white: 0.12)
             switch audio {
             case .none:
-                if clip.isStill, width > 60 {
-                    Label("image", systemImage: "photo").font(.caption2).foregroundStyle(.secondary)
-                } else if width > 60 { Text("no audio").font(.caption2).foregroundStyle(.secondary) }
+                if width > 60 {
+                    Group {
+                        if clip.isFreezeFrame {
+                            Label("freeze frame", systemImage: "pause.rectangle")
+                        } else if clip.isStill {
+                            Label("image", systemImage: "photo")
+                        } else if clip.isReversed, clip.hasAudio {
+                            Label("no sound backwards", systemImage: "speaker.slash")
+                        } else {
+                            Text("no audio")
+                        }
+                    }
+                    .font(.caption2).foregroundStyle(.secondary)
+                }
             case .analyzing:
                 if width > 60 { Text("analyzing…").font(.caption2).foregroundStyle(.secondary) }
             case .ready(let analysis, let gainDB):
@@ -149,10 +165,19 @@ struct ClipStripView: View {
                 if clip.isTrimmed || isTrimming {
                     Image(systemName: "scissors")
                 }
+                if clip.isFreezeFrame {
+                    Image(systemName: "pause.rectangle")
+                }
+                if clip.isReversed {
+                    Image(systemName: "backward.fill").foregroundStyle(.yellow)
+                }
+                if clip.video.motion != nil {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                }
                 if !clip.video.isNeutral {
                     Image(systemName: "camera.filters")
                 }
-                if clip.speed != 1 {
+                if clip.speed != 1, !clip.isFreezeFrame {
                     Text(Speed.label(clip.speed)).foregroundStyle(.yellow)
                 }
                 Text(clip.name)
