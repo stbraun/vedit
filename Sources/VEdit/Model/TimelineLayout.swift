@@ -18,12 +18,12 @@ struct TimelineSegment: Identifiable {
 
     /// The source time shown at `time` on the joined timeline.
     func sourceTime(at time: CMTime) -> CMTime {
-        clip.sourceRange.start + Timecode.time(seconds: (time - start).seconds * clip.rate)
+        clip.sourceRange.start + Timecode.time(seconds: clip.sourceOffset(atTimelineOffset: (time - start).seconds))
     }
 
     /// Timeline time of `sourceTime` (seconds into the source file).
     func timelineTime(forSource sourceTime: Double) -> Double {
-        start.seconds + (sourceTime - clip.sourceRange.start.seconds) / clip.rate
+        start.seconds + clip.timelineOffset(atSourceOffset: sourceTime - clip.sourceRange.start.seconds)
     }
 }
 

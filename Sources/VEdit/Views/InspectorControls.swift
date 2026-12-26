@@ -15,6 +15,20 @@ struct InspectorView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             Divider()
+            if project.selectedClipIDs.count > 1, project.inspectorTab == .video || project.inspectorTab == .audio,
+               let clip = project.selectedClip {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Image(systemName: "square.stack")
+                    Text("\(project.selectedClipIDs.count) clips selected. Changes here apply to “\(clip.name)”; "
+                         + "use Copy and Paste Clip Settings (⌥⌘C, ⌥⌘V) for the others.")
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Divider()
+            }
             switch project.inspectorTab {
             case .video: VideoInspector()
             case .audio: AudioInspector()

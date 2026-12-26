@@ -15,6 +15,7 @@
     <key>LSMinimumSystemVersion</key><string>26.0</string>
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>NSHighResolutionCapable</key><true/>
+    <key>NSSpeechRecognitionUsageDescription</key><string>VEdit turns speech in your videos into subtitles. Recognition runs on this Mac.</string>
     <key>NSMicrophoneUsageDescription</key><string>VEdit records voice-overs from the microphone. Recordings stay on this Mac.</string>
     <key>UTExportedTypeDeclarations</key>
     <array>

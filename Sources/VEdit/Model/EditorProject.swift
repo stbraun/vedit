@@ -1,5 +1,6 @@
 import AVFoundation
 import Observation
+import UniformTypeIdentifiers
 
 /// The editing session: clips joined end to end in order.
 @MainActor
@@ -17,6 +18,7 @@ final class EditorProject {
         var musicID: MusicTrack.ID?
         var musicLoops = false
         var speeds: [Double] = []
+        var speedRamps: [SpeedRamp?] = []
         var transitions: [Transition?] = []
         var overlays: [OverlayTiming] = []
         /// The media played (changes when a clip is reversed) and freeze-frame lengths.
@@ -53,7 +55,7 @@ final class EditorProject {
         var ducking = Ducking()
     }
 
-    enum ImportMode { case replace, append, music, overlay, voiceOver }
+    enum ImportMode { case replace, append, music, overlay, voiceOver, bin }
 
     enum InspectorTab: String, CaseIterable, Identifiable {
         case video, audio, text, overlays, subtitles
@@ -99,7 +101,23 @@ final class EditorProject {
     /// Timeline seconds where an overlay or voice-over picked in the importer is placed.
     private var overlayInsertTime = 0.0
     let analyses = AudioAnalysisStore()
-    var selectedClipID: Clip.ID?
+    /// The clip the inspector shows; always part of `selectedClipIDs`.
+    var selectedClipID: Clip.ID? {
+        didSet {
+            if let id = selectedClipID {
+                if !selectedClipIDs.contains(id) { selectedClipIDs = [id] }
+            } else {
+                selectedClipIDs = []
+            }
+        }
+    }
+    /// All selected clips (⌘-click or ⇧-click on the timeline adds to it).
+    private(set) var selectedClipIDs: Set<Clip.ID> = []
+    /// Settings taken with Copy Clip Settings.
+    private(set) var copiedClipSettings: ClipSettings?
+    /// Media imported into the project (the media bin), kept when it is no longer used on the
+    /// timeline. Media in use is always listed too (see `mediaBin`).
+    private(set) var binURLs: [URL] = []
     private(set) var isLoading = false
     /// Longer background work the window shows with a progress bar (e.g. reversing a clip).
     struct Activity: Equatable {
@@ -171,7 +189,7 @@ final class EditorProject {
         SequenceKey(clipIDs: clips.map(\.id), ranges: clips.map(\.sourceRange),
                     format: clips.isEmpty ? nil : outputFormat,
                     musicID: music?.id, musicLoops: music?.loops ?? false,
-                    speeds: clips.map(\.speed), transitions: clips.map(\.transition),
+                    speeds: clips.map(\.speed), speedRamps: clips.map(\.speedRamp), transitions: clips.map(\.transition),
                     overlays: overlays.map { OverlayTiming(id: $0.id, start: $0.start, range: $0.clip.sourceRange) },
                     media: clips.map(\.asset.url), freezes: clips.map(\.freezeDuration),
                     voiceOvers: voiceOvers.map { OverlayTiming(id: $0.id, start: $0.start, range: $0.sourceRange) })
@@ -234,6 +252,8 @@ final class EditorProject {
             for url in urls {
                 if let added = await addVoiceOver(url: url, at: time) { time = added.end }
             }
+        } else if importMode == .bin {
+            addToBin(urls)
         } else if importMode == .replace, let projectFile = urls.first(where: ProjectFile.isProjectFile) {
             await openProject(at: projectFile)
         } else {
@@ -275,7 +295,7 @@ final class EditorProject {
         if !loaded.isEmpty {
             recordUndo(mode == .replace ? "Open" : "Add Clips")
             switch mode {
-            case .replace, .music, .overlay, .voiceOver:
+            case .replace, .music, .overlay, .voiceOver, .bin:
                 projectURL = nil
                 clips = loaded
                 overlays = []
@@ -295,10 +315,252 @@ final class EditorProject {
                 outputFrameRate = nil
             case .append: clips.append(contentsOf: loaded)
             }
+            if mode == .replace { binURLs = [] }
+            for clip in loaded { remember(clip.url) }
             for clip in loaded where clip.hasAudio { analyses.request(clip.url) }
             selectedClipID = loaded.first?.id
         }
         errorMessage = failures.isEmpty ? nil : failures.joined(separator: "\n")
+    }
+
+    // MARK: Selection
+
+    /// The selected clips in timeline order.
+    var selectedClips: [Clip] { clips.filter { selectedClipIDs.contains($0.id) } }
+
+    /// Selects a clip: alone, toggled in or out of the selection (⌘-click, `toggling`), or with
+    /// every clip between it and the current one (⇧-click, `extending`).
+    func selectClip(_ id: Clip.ID, toggling: Bool = false, extending: Bool = false) {
+        guard let index = clips.firstIndex(where: { $0.id == id }) else { return }
+        selectedTitleID = nil
+        selectedOverlayID = nil
+        selectedSubtitleID = nil
+        selectedVoiceOverID = nil
+        if extending, let anchor = selectedIndex {
+            let range = min(anchor, index)...max(anchor, index)
+            selectedClipIDs.formUnion(clips[range].map(\.id))
+            selectedClipID = id
+        } else if toggling, selectedClipID != nil {
+            if selectedClipIDs.contains(id) {
+                selectedClipIDs.remove(id)
+                if selectedClipID == id { selectedClipID = clips.first { selectedClipIDs.contains($0.id) }?.id }
+            } else {
+                selectedClipIDs.insert(id)
+                selectedClipID = id
+            }
+        } else {
+            selectedClipIDs = [id]
+            selectedClipID = id
+        }
+    }
+
+    func selectAllClips() {
+        guard let first = clips.first else { return }
+        selectedClipIDs = Set(clips.map(\.id))
+        if selectedClipID == nil { selectedClipID = first.id }
+    }
+
+    /// Removes all selected clips in one step.
+    func removeSelectedClips() {
+        let ids = selectedClipIDs
+        guard !ids.isEmpty else { return }
+        guard ids.count > 1, let first = selectedIndex ?? clips.firstIndex(where: { ids.contains($0.id) }) else {
+            if let id = selectedClipID { remove(id) }
+            return
+        }
+        recordUndo("Remove Clips")
+        let old = segments
+        let firstIndex = clips.firstIndex { ids.contains($0.id) } ?? first
+        clips.removeAll { ids.contains($0.id) }
+        remapTitles(from: old)
+        selectedClipID = clips.isEmpty ? nil : clips[min(firstIndex, clips.count - 1)].id
+    }
+
+    /// Moves the clips in `ids` together, in their order, so the first lands at `destination`
+    /// (an index into the order without them).
+    func move(_ ids: Set<Clip.ID>, to destination: Int) {
+        let moving = clips.filter { ids.contains($0.id) }
+        guard !moving.isEmpty else { return }
+        var rest = clips.filter { !ids.contains($0.id) }
+        rest.insert(contentsOf: moving, at: max(0, min(destination, rest.count)))
+        guard rest.map(\.id) != clips.map(\.id) else { return }
+        recordUndo(moving.count == 1 ? "Move Clip" : "Move Clips")
+        let old = segments
+        clips = rest
+        remapTitles(from: old)
+    }
+
+    /// Moves the selected clips one place left (-1) or right (+1), together.
+    func moveSelection(by offset: Int) {
+        guard canMoveSelection(by: offset) else { return }
+        let ids = selectedClipIDs
+        let first = clips.firstIndex { ids.contains($0.id) }!
+        move(ids, to: first + offset)
+    }
+
+    func canMoveSelection(by offset: Int) -> Bool {
+        let indices = clips.indices.filter { selectedClipIDs.contains(clips[$0].id) }
+        guard let first = indices.first, let last = indices.last else { return false }
+        // A scattered selection is first gathered; it can always move then.
+        if last - first + 1 != indices.count { return true }
+        return offset < 0 ? first > 0 : last < clips.count - 1
+    }
+
+    // MARK: Copy and paste clip settings
+
+    /// Which settings Paste Clip Settings applies.
+    enum PastedSettings: String, CaseIterable, Identifiable {
+        case all, picture, sound, speed
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .all: "All Settings"
+            case .picture: "Picture"
+            case .sound: "Sound"
+            case .speed: "Speed"
+            }
+        }
+    }
+
+    /// Takes the settings of clip `id` (the selected clip when nil) for Paste Clip Settings.
+    func copyClipSettings(from id: Clip.ID? = nil) {
+        guard let clip = id.flatMap({ id in clips.first { $0.id == id } }) ?? selectedClip else { return }
+        copiedClipSettings = ClipSettings(clip)
+    }
+
+    var canPasteClipSettings: Bool { copiedClipSettings != nil && !selectedClipIDs.isEmpty }
+
+    /// Applies the copied settings to every selected clip, in one undo step. The transition goes
+    /// with All Settings, except onto the last clip.
+    func pasteClipSettings(_ part: PastedSettings = .all) {
+        guard let copied = copiedClipSettings else { return }
+        let targets = clips.indices.filter { selectedClipIDs.contains(clips[$0].id) }
+        var changed = clips
+        for index in targets {
+            var settings = ClipSettings(changed[index])
+            switch part {
+            case .all:
+                settings.audio = copied.audio
+                settings.video = copied.video
+                settings.speed = copied.speed
+                settings.speedRamp = copied.speedRamp
+                if index < clips.count - 1 { settings.transition = copied.transition }
+            case .picture: settings.video = copied.video
+            case .sound: settings.audio = copied.audio
+            case .speed:
+                settings.speed = copied.speed
+                settings.speedRamp = copied.speedRamp
+            }
+            settings.apply(to: &changed[index])
+        }
+        guard changed.map(ClipSettings.init) != clips.map(ClipSettings.init) else { return }
+        recordUndo(part == .all ? "Paste Clip Settings" : "Paste \(part.title) Settings")
+        let old = segments
+        clips = changed
+        remapTitles(from: old)
+    }
+
+    // MARK: Media bin
+
+    /// The media bin: imported media first, then any media in use that isn't in it (older projects).
+    var mediaBin: [URL] {
+        var seen = Set<URL>()
+        return (binURLs + usedMediaURLs).filter { seen.insert($0.standardizedFileURL).inserted }
+    }
+
+    /// Media used by clips, overlays, music and voice-overs.
+    var usedMediaURLs: [URL] {
+        clips.map(\.url) + overlays.map(\.clip.url) + (music.map { [$0.url] } ?? []) + voiceOvers.map(\.url)
+    }
+
+    /// Bin media that nothing uses (saved with the project so the bin survives).
+    private var unusedBinURLs: [URL] {
+        let used = Set(usedMediaURLs.map(\.standardizedFileURL))
+        return binURLs.filter { !used.contains($0.standardizedFileURL) }
+    }
+
+    func isInUse(_ url: URL) -> Bool {
+        usedMediaURLs.contains { $0.standardizedFileURL == url.standardizedFileURL }
+    }
+
+    /// Whether `url` can go into the bin: a movie, an image or an audio file.
+    static func isBinMedia(_ url: URL) -> Bool {
+        if Clip.isSupported(url) { return true }
+        guard let type = UTType(filenameExtension: url.pathExtension) else { return false }
+        return MusicTrack.supportedTypes.contains { type.conforms(to: $0) }
+    }
+
+    /// Adds files to the media bin without placing them on the timeline.
+    func addToBin(_ urls: [URL]) {
+        let new = urls.filter { url in
+            Self.isBinMedia(url) && !mediaBin.contains { $0.standardizedFileURL == url.standardizedFileURL }
+        }
+        let unsupported = urls.filter { !Self.isBinMedia($0) }
+        if !new.isEmpty {
+            recordUndo("Import Media")
+            binURLs.append(contentsOf: new)
+        }
+        errorMessage = unsupported.isEmpty ? nil
+            : "Not a movie, image or audio file:\n" + unsupported.map { "“\($0.lastPathComponent)”" }.joined(separator: "\n")
+    }
+
+    /// Takes unused media out of the bin.
+    func removeFromBin(_ url: URL) {
+        guard !isInUse(url), let index = binURLs.firstIndex(where: { $0.standardizedFileURL == url.standardizedFileURL })
+        else { return }
+        recordUndo("Remove from Bin")
+        binURLs.remove(at: index)
+    }
+
+    /// Keeps media that was placed in the project in the bin (part of the current undo step).
+    private func remember(_ url: URL) {
+        guard !binURLs.contains(where: { $0.standardizedFileURL == url.standardizedFileURL }) else { return }
+        binURLs.append(url)
+    }
+
+    /// Loads `urls` as clips and inserts them before the clip at `index` (the end when past it).
+    func insert(urls: [URL], at index: Int) async {
+        guard index < clips.count else { return await add(urls: urls) }
+        isLoading = true
+        defer { isLoading = false }
+        var loaded: [Clip] = []
+        var failures: [String] = []
+        for url in urls {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            do {
+                loaded.append(try await Clip.load(from: url))
+            } catch {
+                failures.append("“\(url.lastPathComponent)”: \(error.localizedDescription)")
+            }
+        }
+        if !loaded.isEmpty {
+            recordUndo(loaded.count == 1 ? "Insert Clip" : "Insert Clips")
+            let old = segments
+            clips.insert(contentsOf: loaded, at: max(index, 0))
+            remapTitles(from: old)
+            for clip in loaded {
+                remember(clip.url)
+                if clip.hasAudio { analyses.request(clip.url) }
+            }
+            selectedClipID = loaded.first?.id
+        }
+        errorMessage = failures.isEmpty ? nil : failures.joined(separator: "\n")
+    }
+
+    /// Inserts `urls` at the clip boundary nearest to `time` (timeline time).
+    func insert(urls: [URL], near time: CMTime) async {
+        await insert(urls: urls, at: insertionIndex(near: time))
+    }
+
+    /// The clip boundary nearest to `time`: the index a clip inserted there gets.
+    func insertionIndex(near time: CMTime) -> Int {
+        let all = segments
+        guard let index = all.firstIndex(where: { $0.timeRange.containsTime(time) }) else {
+            return time <= .zero ? 0 : all.count
+        }
+        let segment = all[index]
+        return time - segment.start < segment.end - time ? index : index + 1
     }
 
     // MARK: Editing
@@ -396,7 +658,8 @@ final class EditorProject {
                                            sourceStart: .init($0.sourceRange.start),
                                            sourceDuration: .init($0.sourceRange.duration), audio: $0.audio)
             },
-            ducking: ducking == Ducking() ? nil : ducking)
+            ducking: ducking == Ducking() ? nil : ducking,
+            bin: unusedBinURLs.isEmpty ? nil : unusedBinURLs.map { .init($0, projectDirectory: directory) })
     }
 
     /// Writes the project to `url` and makes it the project's file.
@@ -527,6 +790,8 @@ final class EditorProject {
         music = loadedMusic
         voiceOvers = loadedVoiceOvers
         ducking = file.ducking ?? Ducking()
+        // Unused bin media that went missing is simply dropped.
+        binURLs = (file.bin ?? []).compactMap { $0.resolve(projectDirectory: directory) }
         selectedVoiceOverID = nil
         normalization = file.normalization
         titles = file.titles
@@ -566,6 +831,7 @@ final class EditorProject {
     /// Starts an empty, untitled project.
     func newProject() {
         clips = []
+        binURLs = []
         music = nil
         normalization = Normalization()
         titles = []
@@ -648,6 +914,13 @@ final class EditorProject {
         right.id = UUID()
         left.sourceRange = first
         right.sourceRange = second
+        if let ramp = clip.speedRamp {
+            // Each piece keeps its part of the ramp.
+            let range = clip.sourceRange, duration = max(range.duration.seconds, 1e-9)
+            let cut = (second.start - range.start).seconds / duration
+            left.speedRamp = ramp.slice(0...cut)
+            right.speedRamp = ramp.slice(cut...1)
+        }
         left.transition = nil
         left.video.fadeOut = 0
         left.audio.fadeOut = 0
@@ -886,6 +1159,95 @@ final class EditorProject {
         clips[index] = clips[index].reversing(with: reversedAsset)
     }
 
+    // MARK: Auto subtitles
+
+    /// Recognizes the speech in the timeline (on this Mac) and adds it as subtitles, replacing
+    /// the existing ones if asked. Returns how many were added, nil on failure.
+    @discardableResult
+    func addAutoSubtitles(locale: Locale, replacing: Bool) async -> Int? {
+        guard !isEmpty else { return nil }
+        activity = Activity(message: "Preparing the sound for speech recognition…", progress: nil)
+        defer { activity = nil }
+        let audio = FileManager.default.temporaryDirectory.appendingPathComponent("VEdit-speech-\(UUID().uuidString).m4a")
+        defer { try? FileManager.default.removeItem(at: audio) }
+        let words: [AutoSubtitles.Word]
+        do {
+            try await AutoSubtitles.writeSpeechAudio(of: snapshot, analyses: analyses, to: audio)
+            activity = Activity(message: "Recognizing speech…", progress: 0)
+            words = try await AutoSubtitles.words(in: audio, locale: locale) { fraction in
+                Task { @MainActor [weak self] in
+                    guard let self, self.activity != nil else { return }
+                    self.activity?.progress = fraction
+                }
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+            return nil
+        }
+        let total = totalDuration.seconds
+        let new = AutoSubtitles.subtitles(from: words).compactMap { subtitle -> Subtitle? in
+            guard subtitle.start < total - Subtitle.minDuration else { return nil }
+            var subtitle = subtitle
+            subtitle.duration = min(subtitle.duration, total - subtitle.start)
+            return subtitle
+        }
+        guard !new.isEmpty else {
+            errorMessage = AutoSubtitles.TranscriptionError.noSpeech.localizedDescription
+            return 0
+        }
+        recordUndo("Auto Subtitles")
+        captions.subtitles = (replacing ? [] : captions.subtitles) + new
+        captions.subtitles.sort { $0.start < $1.start }
+        selectedSubtitleID = new.first?.id
+        return new.count
+    }
+
+    // MARK: Scene detection
+
+    /// Finds the hard cuts in a clip and splits it there (one undo step). Returns the number of
+    /// pieces added, or nil when detection failed or was not possible.
+    @discardableResult
+    func splitAtSceneCuts(_ id: Clip.ID, sensitivity: Double = SceneDetector.defaultSensitivity) async -> Int? {
+        guard let clip = clips.first(where: { $0.id == id }), !clip.isStill, !clip.isFreezeFrame else { return nil }
+        activity = Activity(message: "Finding scene cuts in “\(clip.name)”…", progress: 0)
+        defer { activity = nil }
+        let cuts: [Double]
+        do {
+            cuts = try await SceneDetector.cuts(in: clip.asset, range: clip.sourceRange, sensitivity: sensitivity) { fraction in
+                Task { @MainActor [weak self] in
+                    guard let self, self.activity != nil else { return }
+                    self.activity?.progress = fraction
+                }
+            }
+        } catch {
+            errorMessage = "“\(clip.name)”: \(error.localizedDescription)"
+            return nil
+        }
+        // The clip may have changed while it was analyzed.
+        guard let index = clips.firstIndex(where: { $0.id == id }), clips[index].sourceRange == clip.sourceRange else {
+            return nil
+        }
+        let range = clip.sourceRange
+        let times = cuts.map { clip.snappedToFrame(Timecode.time(seconds: $0)) }
+            .filter { $0 - range.start >= clip.frameDuration && range.end - $0 >= clip.frameDuration }
+        guard !times.isEmpty else { return 0 }
+        recordUndo("Split at Scene Cuts")
+        let old = segments
+        var pieces: [Clip] = []
+        var rest = clips[index]
+        for cut in times {
+            let (left, right) = Self.split(rest, keeping: CMTimeRange(start: rest.sourceRange.start, end: cut),
+                                           and: CMTimeRange(start: cut, end: rest.sourceRange.end))
+            pieces.append(left)
+            rest = right
+        }
+        pieces.append(rest)
+        clips.replaceSubrange(index...index, with: pieces)
+        selectedClipID = pieces.first?.id
+        remapTitles(from: old)
+        return pieces.count - 1
+    }
+
     // MARK: Clip settings
 
     /// Changes a clip's speed, transition, video or audio settings. Pass `undoName` for a discrete
@@ -903,7 +1265,7 @@ final class EditorProject {
             settings.freezeDuration = min(max(freeze, Clip.freezeRange.lowerBound), Clip.freezeRange.upperBound)
         }
         let movesTimeline = settings.speed != clips[index].speed || settings.transition != clips[index].transition
-            || settings.freezeDuration != clips[index].freezeDuration
+            || settings.freezeDuration != clips[index].freezeDuration || settings.speedRamp != clips[index].speedRamp
         settings.apply(to: &clips[index])
         if movesTimeline { remapTitles(from: old) }
     }
@@ -946,6 +1308,7 @@ final class EditorProject {
         if clip.hasAudio { analyses.request(clip.url) }
         recordUndo("Add Overlay")
         overlays.append(overlay)
+        remember(url)
         selectedOverlayID = overlay.id
         selectedTitleID = nil
         errorMessage = nil
@@ -1082,6 +1445,7 @@ final class EditorProject {
         if voiceOver.duration > room { voiceOver.sourceRange.duration = Timecode.time(seconds: room) }
         recordUndo(undoName)
         voiceOvers.append(voiceOver)
+        remember(url)
         selectedVoiceOverID = voiceOver.id
         analyses.request(url)
         errorMessage = nil
@@ -1268,6 +1632,7 @@ final class EditorProject {
             let track = try await MusicTrack.load(from: url)
             recordUndo(music == nil ? "Add Music" : "Replace Music")
             music = track
+            remember(url)
             analyses.request(url)
         } catch {
             errorMessage = "“\(url.lastPathComponent)”: \(error.localizedDescription)"
@@ -1319,6 +1684,7 @@ final class EditorProject {
         let captions: Captions
         let voiceOvers: [VoiceOver]
         let ducking: Ducking
+        let binURLs: [URL]
     }
 
     private var undoStack: [(name: String, snapshot: Snapshot)] = []
@@ -1348,7 +1714,8 @@ final class EditorProject {
 
     private var currentSnapshot: Snapshot {
         Snapshot(clips: clips, selectedClipID: selectedClipID, music: music, normalization: normalization, titles: titles,
-                 overlays: overlays, captions: captions, voiceOvers: voiceOvers, ducking: ducking)
+                 overlays: overlays, captions: captions, voiceOvers: voiceOvers, ducking: ducking,
+                 binURLs: binURLs)
     }
 
     /// Records the current state for undo, e.g. when a slider drag begins.
@@ -1376,6 +1743,10 @@ final class EditorProject {
         captions = snapshot.captions
         voiceOvers = snapshot.voiceOvers
         ducking = snapshot.ducking
+        binURLs = snapshot.binURLs
+        let existing = Set(clips.map(\.id))
+        selectedClipIDs = selectedClipIDs.filter { existing.contains($0) }
+        if let id = selectedClipID { selectedClipIDs.insert(id) }
         if let id = selectedVoiceOverID, !voiceOvers.contains(where: { $0.id == id }) { selectedVoiceOverID = nil }
         if let id = selectedSubtitleID, !subtitles.contains(where: { $0.id == id }) { selectedSubtitleID = nil }
         if let id = selectedTitleID, !titles.contains(where: { $0.id == id }) { selectedTitleID = nil }
@@ -1399,7 +1770,7 @@ struct ProjectSnapshot {
 
     var hasAudioChanges: Bool {
         music != nil || normalization.isEnabled || !voiceOvers.isEmpty
-            || clips.contains { !$0.audio.isNeutral || $0.speed != 1 || $0.isReversed || $0.isFreezeFrame }
+            || clips.contains { !$0.audio.isNeutral || $0.changesSpeed || $0.isReversed || $0.isFreezeFrame }
             || overlays.contains(where: \.isAudible)
             || clips.indices.contains { TimelineLayout.transitionDuration(after: $0, in: clips) > 0 }
     }
@@ -1408,7 +1779,7 @@ struct ProjectSnapshot {
     /// which rules out a lossless export.
     var hasVideoChanges: Bool {
         !renderedTitles.isEmpty || !overlays.isEmpty
-            || clips.contains { !$0.video.isNeutral || $0.speed != 1 || $0.isReversed || $0.isFreezeFrame }
+            || clips.contains { !$0.video.isNeutral || $0.changesSpeed || $0.isReversed || $0.isFreezeFrame }
             || clips.indices.contains { TimelineLayout.transitionDuration(after: $0, in: clips) > 0 }
     }
 }
@@ -1418,6 +1789,7 @@ struct ClipSettings: Equatable {
     var audio: AudioSettings
     var video: VideoSettings
     var speed: Double
+    var speedRamp: SpeedRamp?
     var transition: Transition?
     /// Only for freeze frames: how long the frame is held. Setting it on another clip does nothing.
     var freezeDuration: Double?
@@ -1426,6 +1798,7 @@ struct ClipSettings: Equatable {
         audio = clip.audio
         video = clip.video
         speed = clip.speed
+        speedRamp = clip.speedRamp
         transition = clip.transition
         freezeDuration = clip.freezeDuration
     }
@@ -1434,6 +1807,7 @@ struct ClipSettings: Equatable {
         clip.audio = audio
         clip.video = video
         clip.speed = speed
+        clip.speedRamp = clip.isFreezeFrame ? nil : speedRamp
         clip.transition = transition
         if clip.isFreezeFrame, let freezeDuration { clip.freezeDuration = freezeDuration }
     }

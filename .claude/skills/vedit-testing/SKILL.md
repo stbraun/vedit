@@ -34,6 +34,8 @@ user-invocable: true
 - `#expect(xs.allSatisfy(\.flag))` doesn't compile: write
   `xs.allSatisfy { $0.flag }`.
 - `@MainActor` on tests that touch `EditorProject` or AppKit.
+- Speech recognition tests return early when the locale's model isn't
+  installed (`SpeechTranscriber.installedLocales`); never download in a test.
 - Bound loops that wait for analysis or export, so a bug fails instead of hanging.
 - `VersionTests` keeps the version file, Info.plist, LICENSE, About panel and
   help shortcut table consistent.

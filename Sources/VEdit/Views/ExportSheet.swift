@@ -37,7 +37,7 @@ struct ExportSheet: View {
         if clips.contains(where: { !$0.video.isNeutral }) { parts.append("clip picture adjusted") }
         let transitions = clips.indices.filter { TimelineLayout.transitionDuration(after: $0, in: clips) > 0 }.count
         if transitions > 0 { parts.append("\(transitions) transition\(transitions == 1 ? "" : "s")") }
-        if clips.contains(where: { $0.speed != 1 }) { parts.append("speed changed") }
+        if clips.contains(where: { $0.changesSpeed }) { parts.append("speed changed") }
         let titles = project.titles.count
         if titles > 0 { parts.append("\(titles) title\(titles == 1 ? "" : "s")") }
         if project.captions.style.burnIn, !project.subtitles.isEmpty { parts.append("subtitles burnt in") }

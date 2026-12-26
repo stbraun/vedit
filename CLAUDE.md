@@ -4,8 +4,9 @@ Repository: VEdit
 
 Purpose
 - VEdit is a local-only macOS video editor: join, trim, split, colour, sound,
-  titles, overlays, projects, export. No cloud services or network access,
-  and no third-party dependencies.
+  titles, overlays, projects, export. No cloud services and no network access
+  (except a macOS speech model download the user starts), and no third-party
+  dependencies.
 
 Quick facts
 - SwiftPM package: one executable target `VEdit` (`Sources/VEdit`) and a test
@@ -18,12 +19,18 @@ Modules (Sources/VEdit/)
 - `Model/`:
   - `EditorProject` (@MainActor @Observable): the clips, selection, undo,
     marks, titles, overlays, music, captions (subtitles, chapters), voice-overs
-    and ducking, and project save/open. `AppDelegate` owns it together with
+    and ducking, the media bin (`binURLs`, `mediaBin`), multi-selection
+    (`selectedClipIDs`; `selectedClipID` is the inspector's clip and always
+    part of it), copy/paste of `ClipSettings`, and project save/open. `AppDelegate` owns it together with
     `PlayerController`, `RecentProjects`, `Autosaver` and `VoiceOverRecorder`.
-  - `Clip`, `StillImage` (pictures become cached ProRes 4444 movies),
+  - `Clip` (`speedRamp`: `SpeedRamp` maps source ↔ timeline time exactly;
+    `SequenceBuilder` inserts a ramp as short scaled pieces), `StillImage`
+    (pictures become cached ProRes 4444 movies),
     `ReversedMovie` (clips played backwards use a cached reversed copy).
   - `Subtitles` (`Subtitle`, `Chapter`, `Captions`, SRT), `MovieTextTracks`
-    (adds subtitle and chapter tracks after export), `FrameExporter`
+    (adds subtitle and chapter tracks after export), `AutoSubtitles`
+    (`SpeechAnalyzer`/`SpeechTranscriber`; never downloads a model unless the
+    user clicks Download in `AutoSubtitlesSheet`), `FrameExporter`
     (frames, GIF), `ProjectHistory` (Open Recent, autosave).
   - `TimelineLayout`: segments with transition overlaps and speed.
   - `SequenceBuilder`: `AVMutableComposition`. Clips alternate on A/B tracks;
@@ -35,19 +42,26 @@ Modules (Sources/VEdit/)
   - `FrameRenderer` (Core Image). Draw order: main picture, then overlays
     (`processOverlay`), then titles.
   - `VideoSettings` (colour, looks, `ColorCube` LUTs, transitions, titles, Ken
-    Burns `Motion`, `ChromaKey`) and `Overlay` (layout with keyframes).
+    Burns `Motion`, `ChromaKey`, `ColorGrade` wheels and curves, `PrivacyBlur`,
+    `removesBackground`) and `Overlay` (layout with keyframes).
+  - `SceneDetector` (cuts from histogram and pixel differences, on an
+    `OperationQueue`), `Scopes` (`ScopeMonitor` taps the player item).
 - `Audio/`:
   - `AudioMixBuilder`: explicit volume ramps for gain, fades, normalization,
-    music, overlay sound, voice-overs and ducking.
+    music, overlay sound, voice-overs and ducking; `AudioCleanup` (EQ, noise
+    reduction, compression) runs in an `MTAudioProcessingTap` per track, looked
+    up by composition time.
   - `VoiceOver` (`VoiceOver`, `Ducking`, `VoiceOverRecorder`).
   - `AudioAnalysis` and `AudioAnalysisStore`: loudness and waveform, run on an
     `OperationQueue` with at most 2 at a time.
-- `Playback/PlayerController`: `AVPlayer` wrapper.
+- `Playback/PlayerController`: `AVPlayer` wrapper, J/K/L shuttle (steps
+  frames back when the item can't play in reverse).
 - `Timeline/`: `TimelineView` (lanes for clips, titles, overlays, voice-overs,
   subtitles, music, chapter flags; generic `LaneItem`/`LaneDrag`), `Snapping`,
   `ClipStripView`, `ThumbnailGenerator`, `TimeRulerView`, `TrimPreview`.
-- `Views/`: `ContentView`, the inspectors (Video, Audio, Text, Overlays,
-  Subtitles), `ExportSheet`, `FrameExportViews` (current frame, GIF),
+- `Views/`: `ContentView`, `MediaBinView`, `ScopesView`, the inspectors (Video,
+  Audio, Text, Overlays, Subtitles; `GradingViews`, `SmartVideoViews`,
+  `SpeedRampViews`), `ExportSheet`, `FrameExportViews` (current frame, GIF),
   `ProjectDocument` (save, the prompt for unsaved changes, `WindowDocumentState.CloseGuard`).
 - `Help/`: `HelpView`, `HelpContent` (topics and shortcut table) and `AboutPanel`.
   `Util/`: `Timecode` and `Version` (`VEditVersion`).
@@ -73,7 +87,7 @@ Conventions
   explicitly, not with `.integral`.
 - Undo is snapshot-based. `recordUndo` before every user change. `changeCount`
   and `savedChangeCount` drive the unsaved-changes prompt.
-- Menu shortcuts without ⌘/⌃ (Space, arrows, I, O, ⌫) are handed to a focused
+- Menu shortcuts without ⌘/⌃ (Space, arrows, I, O, J, K, L, N, ⌫) are handed to a focused
   text field by `AppDelegate.routeToTextField`. Keep that working when adding
   such shortcuts.
 - Unbundled launch (`swift run`): the activation policy is set in
@@ -96,7 +110,7 @@ Conventions
 - Keep `.vscode/` and `.claude/settings.local.json` out of git.
 
 Testing
-- `make test`. Swift Testing, about 200 tests, about 35 s in parallel. Fixtures
+- `make test`. Swift Testing, about 240 tests, about 40 s in parallel. Fixtures
   are created by `scripts/make-sample.sh` (ffmpeg) in `Samples/` (git-ignored);
   see `Tests/VEditTests/Fixtures.swift`.
 - After a `timeout` kill: `pkill -f swiftpm-testing-helper`. Output is buffered

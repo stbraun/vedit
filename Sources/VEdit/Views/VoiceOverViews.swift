@@ -126,6 +126,10 @@ struct VoiceOverSections: View {
             slider("Fade out", min(voiceOver.audio.fadeOut, maxFade), 0...maxFade, "%.1f s", reset: 0, voiceOver) {
                 $0.audio.fadeOut = $1
             }
+            AudioCleanupControls(
+                settings: voiceOver.audio,
+                onBeginEdit: { project.registerUndo($0) },
+                onChange: { name, change in project.updateVoiceOver(voiceOver.id, undoName: name) { change(&$0.audio) } })
             HStack {
                 Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([voiceOver.url]) }
                 Spacer()

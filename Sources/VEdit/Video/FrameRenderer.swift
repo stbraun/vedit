@@ -30,13 +30,15 @@ struct OverlayRender: Sendable {
 enum FrameRenderer {
     // MARK: Clip pipeline
 
-    /// orientation → crop → rotate/flip → colour → look/LUT → fit into `renderSize` → fade.
+    /// orientation → crop → rotate/flip → blur → colour → grade → look/LUT → fit into `renderSize` → fade.
     static func process(_ source: CIImage, clip: ClipRender, renderSize: CGSize, time: Double) -> CIImage {
         var image = orient(source, transform: clip.sourceTransform)
         image = crop(image, clip.video.crop)
         image = rotateAndFlip(image, rotation: clip.video.rotation,
                               flipHorizontal: clip.video.flipHorizontal, flipVertical: clip.video.flipVertical)
+        if let blur = clip.video.privacyBlur { image = applyPrivacyBlur(image, blur) }
         image = adjustColor(image, clip.video.color)
+        if let grade = clip.video.grade { image = applyGrade(image, grade) }
         image = applyLook(image, look: clip.video.look, lut: clip.video.lut, intensity: clip.video.lookIntensity)
         let framing = clip.video.motion.map { motion in
             motion.framing(at: clip.timelineDuration > 0 ? (time - clip.timelineStart) / clip.timelineDuration : 0)
@@ -58,8 +60,11 @@ enum FrameRenderer {
         image = crop(image, overlay.video.crop)
         image = rotateAndFlip(image, rotation: overlay.video.rotation,
                               flipHorizontal: overlay.video.flipHorizontal, flipVertical: overlay.video.flipVertical)
+        if let blur = overlay.video.privacyBlur { image = applyPrivacyBlur(image, blur) }
+        if overlay.video.removesBackground == true { image = removeBackground(image) }
         if let key = overlay.video.chromaKey { image = applyChromaKey(image, key) }
         image = adjustColor(image, overlay.video.color)
+        if let grade = overlay.video.grade { image = applyGrade(image, grade) }
         image = applyLook(image, look: overlay.video.look, lut: overlay.video.lut, intensity: overlay.video.lookIntensity)
         guard image.extent.width > 0, image.extent.height > 0 else { return nil }
 
@@ -230,6 +235,28 @@ enum FrameRenderer {
         return CGAffineTransform(translationX: -framing.centerX * w, y: -(1 - framing.centerY) * h)
             .concatenating(CGAffineTransform(scaleX: framing.zoom, y: framing.zoom))
             .concatenating(CGAffineTransform(translationX: w / 2, y: h / 2))
+    }
+
+    /// Curve tables per grade.
+    private static let gradeTables = Mutex<[ColorGrade: Data]>([:])
+    static let gradeTableSize = 256
+
+    /// Lift/gamma/gain and curves as one table per channel, on Rec. 709 encoded values.
+    static func applyGrade(_ image: CIImage, _ grade: ColorGrade) -> CIImage {
+        guard !grade.isNeutral else { return image }
+        let data = gradeTables.withLock { tables in
+            if let data = tables[grade] { return data }
+            let data = grade.table(count: gradeTableSize).withUnsafeBufferPointer { Data(buffer: $0) }
+            if tables.count > 32 { tables.removeAll() }
+            tables[grade] = data
+            return data
+        }
+        let filter = CIFilter.colorCurves()
+        filter.inputImage = image
+        filter.curvesData = data
+        filter.curvesDomain = CIVector(x: 0, y: 1)
+        filter.colorSpace = CGColorSpace(name: CGColorSpace.itur_709)
+        return (filter.outputImage ?? image).cropped(to: image.extent)
     }
 
     /// Colour cubes per key setting; building one takes a few milliseconds.

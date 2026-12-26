@@ -9,6 +9,8 @@ struct AudioSettings: Equatable, Codable {
     /// Fade durations in seconds. Clamped to half the source's used duration when applied.
     var fadeIn: Double = 0
     var fadeOut: Double = 0
+    /// EQ, noise reduction and compression (missing in projects from before 0.3).
+    var cleanup: AudioCleanup?
 
     static let gainRange: ClosedRange<Double> = -30...12
     static let maxFade: Double = 10

@@ -9,6 +9,14 @@ struct TransportBar: View {
                 .font(.system(.body, design: .monospaced))
                 .frame(minWidth: 110, alignment: .leading)
                 .help("Current position")
+            if player.shuttleRate != 0, player.shuttleRate != 1 {
+                Text(shuttleLabel)
+                    .font(.system(.callout, design: .monospaced))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(.quaternary, in: Capsule())
+                    .help("Shuttle speed (J, K, L)")
+            }
 
             Spacer()
 
@@ -39,5 +47,10 @@ struct TransportBar: View {
         .disabled(!player.hasItem)
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
+    }
+
+    private var shuttleLabel: String {
+        let rate = player.shuttleRate
+        return (rate < 0 ? "◀ " : "▶ ") + "\(Int(abs(rate)))×"
     }
 }

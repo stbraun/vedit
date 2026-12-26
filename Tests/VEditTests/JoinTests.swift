@@ -16,9 +16,27 @@ struct JoinTests {
         #expect(abs(sequence.duration.seconds - 14) < 0.1)
         #expect(sequence.renderSize == CGSize(width: 1280, height: 720))
         #expect(sequence.isPassthroughCompatible)
-        // Two clips alternate between two tracks of each kind (so transitions can overlap them).
-        #expect(sequence.composition.tracks(withMediaType: .video).count == 2)
-        #expect(sequence.composition.tracks(withMediaType: .audio).count == 2)
+        // Without transitions one track of each kind, so an exported movie has a single video track.
+        #expect(sequence.composition.tracks(withMediaType: .video).count == 1)
+        #expect(sequence.composition.tracks(withMediaType: .audio).count == 1)
+
+        // A transition needs a second track for the overlap.
+        var clips = try await clips(Fixtures.sample, Fixtures.sampleB)
+        clips[0].transition = Transition()
+        let overlapping = try await SequenceBuilder.build(clips)
+        #expect(overlapping.composition.tracks(withMediaType: .video).count == 2)
+        #expect(overlapping.composition.tracks(withMediaType: .audio).count == 2)
+    }
+
+    @Test func passthroughExportHasOneTrackOfEachKind() async throws {
+        let url = Fixtures.temporaryURL("mov")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try await Exporter.export(clips: try await clips(Fixtures.sample, Fixtures.sampleB), preset: .passthrough, to: url)
+        let asset = AVURLAsset(url: url)
+        let video = try await asset.loadTracks(withMediaType: .video)
+        #expect(video.count == 1)
+        #expect(abs((try await video.first?.load(.timeRange).duration.seconds ?? 0) - 14) < 0.1)
+        #expect(try await asset.loadTracks(withMediaType: .audio).count == 1)
     }
 
     @Test func mixedFormatsNeedReencoding() async throws {

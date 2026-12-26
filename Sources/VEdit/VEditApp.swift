@@ -34,11 +34,17 @@ struct VEditApp: App {
 /// View menu: timeline options.
 struct ViewCommands: Commands {
     @AppStorage(Snapping.defaultsKey) private var snapping = true
+    @AppStorage(ScopesView.visibleKey) private var showScopes = false
+    @AppStorage(MediaBinView.visibleKey) private var showMediaBin = false
 
     var body: some Commands {
         CommandGroup(before: .toolbar) {
             Toggle("Snapping", isOn: $snapping)
                 .keyboardShortcut("n", modifiers: [])
+            Toggle("Show Scopes", isOn: $showScopes)
+                .keyboardShortcut("s", modifiers: [.command, .option])
+            Toggle("Show Media Bin", isOn: $showMediaBin)
+                .keyboardShortcut("b", modifiers: [.command, .option])
             Divider()
         }
     }
@@ -88,6 +94,12 @@ struct FileCommands: Commands {
             }
             Button("Add Clips…") { project.requestImport(.append) }
                 .keyboardShortcut("i")
+            Button("Import Media to Bin…") {
+                UserDefaults.standard.set(true, forKey: MediaBinView.visibleKey)
+                project.requestImport(.bin)
+            }
+            .keyboardShortcut("i", modifiers: [.command, .shift])
+            .disabled(project.isEmpty)
             Button(project.music == nil ? "Add Music…" : "Replace Music…") { project.requestImport(.music) }
                 .keyboardShortcut("m", modifiers: [.command, .shift])
                 .disabled(project.isEmpty)
@@ -124,6 +136,29 @@ struct EditCommands: Commands {
                 .keyboardShortcut("z", modifiers: [.command, .shift])
                 .disabled(!project.canRedo)
         }
+        CommandGroup(after: .pasteboard) {
+            Divider()
+            Button("Select All Clips") { project.selectAllClips() }
+                .keyboardShortcut("a", modifiers: [.command, .option])
+                .disabled(project.isEmpty)
+            Button("Copy Clip Settings") { project.copyClipSettings() }
+                .keyboardShortcut("c", modifiers: [.command, .option])
+                .disabled(project.selectedClip == nil)
+            Button(pasteTitle) { project.pasteClipSettings() }
+                .keyboardShortcut("v", modifiers: [.command, .option])
+                .disabled(!project.canPasteClipSettings)
+            Menu("Paste Some Clip Settings") {
+                ForEach(EditorProject.PastedSettings.allCases.filter { $0 != .all }) { part in
+                    Button(part.title) { project.pasteClipSettings(part) }
+                }
+            }
+            .disabled(!project.canPasteClipSettings)
+        }
+    }
+
+    private var pasteTitle: String {
+        let count = project.selectedClipIDs.count
+        return count > 1 ? "Paste Clip Settings to \(count) Clips" : "Paste Clip Settings"
     }
 }
 
@@ -138,7 +173,13 @@ struct ClipCommands: Commands {
         if project.selectedOverlayID != nil { return "Remove Overlay" }
         if project.selectedSubtitleID != nil { return "Remove Subtitle" }
         if project.selectedVoiceOverID != nil { return "Remove Voice-over" }
-        return "Remove from Timeline"
+        let count = project.selectedClipIDs.count
+        return count > 1 ? "Remove \(count) Clips from Timeline" : "Remove from Timeline"
+    }
+
+    private var canDetectScenes: Bool {
+        guard let clip = project.selectedClip, project.activity == nil else { return false }
+        return !clip.isStill && !clip.isFreezeFrame
     }
 
     private var canReverseSelection: Bool {
@@ -167,6 +208,10 @@ struct ClipCommands: Commands {
             Button("Freeze Frame") { project.freezeFrame(at: player.currentTime) }
                 .keyboardShortcut("f", modifiers: .option)
                 .disabled(project.isEmpty)
+            Button("Split at Scene Cuts") {
+                if let selected { Task { await project.splitAtSceneCuts(selected) } }
+            }
+            .disabled(!canDetectScenes)
             Button(project.selectedClip?.isReversed == true ? "Play Forwards" : "Play Backwards") {
                 if let clip = project.selectedClip { Task { await project.setReversed(clip.id, !clip.isReversed) } }
             }
@@ -185,12 +230,12 @@ struct ClipCommands: Commands {
                 .keyboardShortcut(.delete, modifiers: .shift)
                 .disabled(project.markedRange == nil)
             Divider()
-            Button("Move Left") { if let selected { project.move(selected, by: -1) } }
+            Button("Move Left") { project.moveSelection(by: -1) }
                 .keyboardShortcut(.leftArrow, modifiers: [.command, .option])
-                .disabled(!project.canMove(selected, by: -1))
-            Button("Move Right") { if let selected { project.move(selected, by: 1) } }
+                .disabled(!project.canMoveSelection(by: -1))
+            Button("Move Right") { project.moveSelection(by: 1) }
                 .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
-                .disabled(!project.canMove(selected, by: 1))
+                .disabled(!project.canMoveSelection(by: 1))
             Divider()
             Button("Add Title at Playhead") { project.addTitle(at: player.currentTime.seconds) }
                 .keyboardShortcut("t")
@@ -222,8 +267,8 @@ struct ClipCommands: Commands {
                     project.removeSubtitle(subtitle)
                 } else if let voiceOver = project.selectedVoiceOverID {
                     project.removeVoiceOver(voiceOver)
-                } else if let selected {
-                    project.remove(selected)
+                } else if selected != nil {
+                    project.removeSelectedClips()
                 }
             }
             .keyboardShortcut(.delete, modifiers: [])
@@ -241,6 +286,12 @@ struct PlaybackCommands: Commands {
             Group {
                 Button(player.isPlaying ? "Pause" : "Play") { player.togglePlayback() }
                     .keyboardShortcut(.space, modifiers: [])
+                Button("Play Backwards / Faster") { player.shuttle(forward: false) }
+                    .keyboardShortcut("j", modifiers: [])
+                Button("Stop") { player.stopShuttling() }
+                    .keyboardShortcut("k", modifiers: [])
+                Button("Play Forwards / Faster") { player.shuttle(forward: true) }
+                    .keyboardShortcut("l", modifiers: [])
                 Divider()
                 Button("Previous Frame") { player.step(frames: -1) }
                     .keyboardShortcut(.leftArrow, modifiers: [])

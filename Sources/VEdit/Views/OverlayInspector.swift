@@ -102,6 +102,10 @@ struct OverlayInspector: View {
         }
         animationSection(overlay, time: time)
         greenScreenSection(overlay)
+        PrivacyBlurSection(video: overlay.clip.video, onBegin: { project.registerUndo($0) },
+                           onChange: { name, change in
+                               project.updateOverlay(overlay.id, undoName: name) { change(&$0.clip.video) }
+                           })
         Section("Timing") {
             slider("Start", overlay.start, 0...max(total - Overlay.minDuration, 0.01), seconds, reset: nil, overlay) {
                 $0.start = $1
@@ -193,6 +197,16 @@ struct OverlayInspector: View {
     @ViewBuilder
     private func greenScreenSection(_ overlay: Overlay) -> some View {
         let percent = { (value: Double) in String(format: "%.0f %%", value * 100) }
+        Section("Background") {
+            Toggle("Remove the background behind people", isOn: Binding(
+                get: { overlay.clip.video.removesBackground == true },
+                set: { on in
+                    project.updateOverlay(overlay.id, undoName: on ? "Remove Background" : "Keep Background") {
+                        $0.clip.video.removesBackground = on ? true : nil
+                    }
+                }))
+                .help("Finds the people in the picture and makes everything else transparent; no green screen needed.")
+        }
         Section("Green Screen") {
             Toggle("Remove background colour", isOn: Binding(
                 get: { overlay.clip.video.chromaKey != nil },

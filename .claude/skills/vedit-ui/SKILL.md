@@ -11,7 +11,9 @@ user-invocable: true
   - scenes: `Window("VEdit", id: "main")` and `Window("VEdit Help", id: "help")` (`.commandsRemoved()`);
   - commands: `FileCommands`, `EditCommands`, `ClipCommands`, `PlaybackCommands`, `AppInfoCommands` (About, ⌘? Help).
 - `ContentView`:
-  - layout: preview with `TransportBar`, `TimelineView` below, inspector on the right (⌥⌘I);
+  - layout: `MediaBinView` on the left (⌥⌘B, `showMediaBin`), preview with
+    `ScopesView` beside it (⌥⌘S, `showScopes`), `TransportBar`, `TimelineView`
+    below, inspector on the right (⌥⌘I);
   - file import (`importTypes` per `ImportMode`), drops, `.onOpenURL`, and the alert "Something went wrong".
 - Inspectors: `VideoInspector`, `AudioInspector` (with `VoiceOverSections`),
   `TextInspector`, `OverlayInspector`, `SubtitleInspector`, chosen by
@@ -25,7 +27,15 @@ user-invocable: true
   snap to `project.snapTargets(playhead:excluding:)`; a new lane item must be
   added there and get a `SnapExclusion` case. `snapGuide` draws the line.
 - Selection: title, overlay, subtitle and voice-over selections exclude each
-  other. Delete removes the selected one of these, else the clip.
+  other. Delete removes the selected one of these, else the selected clips.
+  Clips: `selectClip(_:toggling:extending:)` (⌘-click, ⇧-click) fills
+  `selectedClipIDs`; setting `selectedClipID` to a clip outside it starts a
+  new selection. Dragging a selected clip moves the group (`ClipDrag.group`).
+- Media bin: `project.mediaBin` (imported plus used media). Drops from the bin
+  or Finder onto the clip track go through `MediaDropDelegate` (insert at the
+  nearest boundary, blue line); drops on the bin only import.
+- Shuttle: `PlayerController.shuttle(forward:)` / `stopShuttling()` for J/L/K;
+  `shuttleRate` shows in the transport bar.
 - `AppDelegate` owns `RecentProjects` (File › Open Recent, own defaults key),
   `Autosaver` (copy in Application Support/VEdit/Autosave every 20 s while
   unsaved, recovery alert at launch, removed on quit) and `VoiceOverRecorder`
