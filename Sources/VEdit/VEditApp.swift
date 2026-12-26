@@ -6,14 +6,19 @@ struct VEditApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     var body: some Scene {
-        Window("VEdit", id: "main") {
+        Window("VEdit", id: MainWindow.id) {
             ContentView()
                 .environment(appDelegate.project)
                 .environment(appDelegate.player)
                 .environment(appDelegate.recorder)
                 .frame(minWidth: 800, minHeight: 520)
+                .onAppear { MainWindow.isOpen = true }
+                .onDisappear { MainWindow.isOpen = false }
         }
         .defaultSize(width: 1100, height: 760)
+        // Opened files go to `AppDelegate.application(_:open:)`. Left to SwiftUI, they made it
+        // replace the window, which quit the app (asking about unsaved changes first).
+        .handlesExternalEvents(matching: [])
         .commands {
             FileCommands(project: appDelegate.project, player: appDelegate.player, recents: appDelegate.recents)
             EditCommands(project: appDelegate.project)
@@ -27,6 +32,7 @@ struct VEditApp: App {
             HelpView()
         }
         .defaultSize(width: 900, height: 640)
+        .handlesExternalEvents(matching: [])
         .commandsRemoved()
     }
 }
@@ -56,11 +62,30 @@ struct ViewCommands: Commands {
     }
 }
 
+/// The main window, opened by the app when files arrive without it: SwiftUI doesn't create it
+/// for a launch with files, as no scene handles them.
+@MainActor
+enum MainWindow {
+    static let id = "main"
+    static var isOpen = false
+    private static var openWindow: OpenWindowAction?
+
+    static func store(_ action: OpenWindowAction) {
+        openWindow = action
+    }
+
+    static func open() {
+        if !isOpen { openWindow?(id: id) }
+    }
+}
+
 /// VEdit > About VEdit and Help > VEdit Help (⌘?).
 struct AppInfoCommands: Commands {
     @Environment(\.openWindow) private var openWindow
 
     var body: some Commands {
+        // Lets the app delegate open the main window (see `MainWindow`).
+        let _ = MainWindow.store(openWindow)
         CommandGroup(replacing: .appInfo) {
             Button("About VEdit") { AboutPanel.show() }
         }
@@ -365,6 +390,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Needed when launched as a bare executable (`swift run`) rather than from an .app bundle.
         // Must happen before launch completes, or SwiftUI doesn't create the initial window.
         NSApp.setActivationPolicy(.regular)
+    }
+
+    /// Files opened from Finder (Open With, double-click, dropping on the Dock icon). Handled here
+    /// rather than with SwiftUI's `onOpenURL`: for the single `Window` scene, SwiftUI didn't
+    /// deliver files to the open window, but tried to replace it, which asked about unsaved
+    /// changes and then quit.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        NSApp.activate()
+        // After launch has finished creating scenes.
+        DispatchQueue.main.async { MainWindow.open() }
+        Task { await ProjectDocument.receive(urls, into: project) }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {

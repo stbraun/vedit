@@ -108,7 +108,10 @@ Conventions
   A stored Bool crashed the one that draws the green button's window menu, so
   holding the button hung.
   Command-line files are opened in `applicationDidFinishLaunching`, Finder opens
-  through `.onOpenURL`. Own keys (`recentProjects`, `timelineSnapping`, export
+  through `AppDelegate.application(_:open:)`. Both scenes have
+  `.handlesExternalEvents(matching: [])`: left to SwiftUI, an opened file made it
+  replace the main window, which quit the app. `MainWindow.open()` opens the
+  window when a launch with files didn't create it. Own keys (`recentProjects`, `timelineSnapping`, export
   and GIF choices) may be stored.
 - Microphone: `NSMicrophoneUsageDescription` in `Packaging/Info.plist` and
   `Packaging/VEdit.entitlements` (audio input under the hardened runtime,

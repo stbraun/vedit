@@ -14,7 +14,7 @@ user-invocable: true
   - layout: `MediaBinView` on the left (⌥⌘B, `showMediaBin`), preview with
     `ScopesView` beside it (⌥⌘S, `showScopes`), `TransportBar`, `TimelineView`
     below, inspector on the right (⌥⌘I);
-  - file import (`importTypes` per `ImportMode`), drops, `.onOpenURL`, and the alert "Something went wrong".
+  - file import (`importTypes` per `ImportMode`), drops, and the alert "Something went wrong".
 - Inspectors: `VideoInspector`, `AudioInspector` (with `VoiceOverSections`),
   `TextInspector`, `OverlayInspector`, `SubtitleInspector`, chosen by
   `EditorProject.inspectorTab`. Sliders use `InspectorSlider` (value label,
@@ -53,6 +53,8 @@ user-invocable: true
   `Autosaver` (copy in Application Support/VEdit/Autosave every 20 s while
   unsaved, recovery alert at launch, removed on quit) and `VoiceOverRecorder`
   (in the environment; `VoiceOverRecording` starts and stops it).
+- Files from Finder arrive in `AppDelegate.application(_:open:)`, not
+  `.onOpenURL` (see CLAUDE.md); never let a scene handle external events.
 - Longer background work shows `project.activity` as a progress overlay.
 
 ## Rules
