@@ -41,6 +41,31 @@ struct Clip: Identifiable {
     var usedDuration: CMTime { sourceRange.duration }
     var aspectRatio: Double { naturalSize.height > 0 ? naturalSize.width / naturalSize.height : 16.0 / 9.0 }
 
+    // MARK: Trimming
+
+    var fullRange: CMTimeRange { CMTimeRange(start: .zero, duration: duration) }
+    var isTrimmed: Bool { sourceRange != fullRange }
+    var frameDuration: CMTime { Timecode.frameDuration(fps: frameRate) }
+
+    /// `time` rounded to the nearest frame boundary of this clip.
+    func snappedToFrame(_ time: CMTime) -> CMTime {
+        Timecode.time(seconds: (time.seconds * frameRate).rounded() / frameRate)
+    }
+
+    /// `range` with a new start (snapped to a frame), keeping its end and at least one frame.
+    func range(_ range: CMTimeRange, withStart start: CMTime) -> CMTimeRange {
+        let end = range.end
+        let newStart = max(.zero, min(snappedToFrame(start), end - frameDuration))
+        return CMTimeRange(start: newStart, end: end)
+    }
+
+    /// `range` with a new end (snapped to a frame), keeping its start and at least one frame.
+    func range(_ range: CMTimeRange, withEnd end: CMTime) -> CMTimeRange {
+        let start = range.start
+        let newEnd = min(duration, max(snappedToFrame(end), start + frameDuration))
+        return CMTimeRange(start: start, end: newEnd)
+    }
+
     static let supportedTypes: [UTType] = [.quickTimeMovie]
 
     static func isSupported(_ url: URL) -> Bool {

@@ -14,7 +14,14 @@ final class EditorProject {
         var duration: CMTime { clip.usedDuration }
         var end: CMTime { start + duration }
         var timeRange: CMTimeRange { CMTimeRange(start: start, duration: duration) }
+
+        /// The source time shown at `time` on the joined timeline.
+        func sourceTime(at time: CMTime) -> CMTime {
+            clip.sourceRange.start + (time - start)
+        }
     }
+
+    enum TrimEdge { case start, end }
 
     /// Changes whenever the joined result changes; playback is rebuilt when it does.
     struct SequenceKey: Equatable {
@@ -33,6 +40,9 @@ final class EditorProject {
     /// Whether files picked in the importer replace or extend the project.
     private(set) var importMode: ImportMode = .replace
     var isExportPresented = false
+
+    /// Where the playhead should go once playback has been rebuilt after an edit.
+    var pendingPlayhead: CMTime?
 
     /// Chosen output size; `nil` follows the largest clip.
     var outputSize: OutputSize?
@@ -119,6 +129,7 @@ final class EditorProject {
         }
 
         if !loaded.isEmpty {
+            recordUndo(mode == .replace ? "Open" : "Add Clips")
             switch mode {
             case .replace:
                 clips = loaded
@@ -135,6 +146,7 @@ final class EditorProject {
 
     func remove(_ id: Clip.ID) {
         guard let index = clips.firstIndex(where: { $0.id == id }) else { return }
+        recordUndo("Remove Clip")
         clips.remove(at: index)
         if selectedClipID == id {
             selectedClipID = clips.isEmpty ? nil : clips[min(index, clips.count - 1)].id
@@ -146,6 +158,7 @@ final class EditorProject {
         guard let index = clips.firstIndex(where: { $0.id == id }) else { return }
         let target = max(0, min(destination, clips.count - 1))
         guard target != index else { return }
+        recordUndo("Move Clip")
         let clip = clips.remove(at: index)
         clips.insert(clip, at: target)
     }
@@ -159,5 +172,82 @@ final class EditorProject {
     func canMove(_ id: Clip.ID?, by offset: Int) -> Bool {
         guard let id, let index = clips.firstIndex(where: { $0.id == id }) else { return false }
         return clips.indices.contains(index + offset)
+    }
+
+    // MARK: Trimming
+
+    /// Sets the used part of a clip's source. `range` should come from `Clip.range(_:withStart:)`
+    /// or `Clip.range(_:withEnd:)`, which keep it on the frame grid and inside the source.
+    /// The playhead moves to the trimmed edge, so the preview shows the new first or last frame.
+    func trim(_ id: Clip.ID, to range: CMTimeRange, showing edge: TrimEdge? = nil) {
+        guard let index = clips.firstIndex(where: { $0.id == id }), clips[index].sourceRange != range else { return }
+        recordUndo("Trim")
+        clips[index].sourceRange = range
+        selectedClipID = id
+        if let edge, let segment = segments.first(where: { $0.id == id }) {
+            pendingPlayhead = edge == .start ? segment.start : segment.end - segment.clip.frameDuration
+        }
+    }
+
+    /// Cuts off everything before the frame at `time` (timeline time) in the clip under it.
+    func trimStart(at time: CMTime) {
+        guard let segment = segment(at: time) else { return }
+        let clip = segment.clip
+        trim(clip.id, to: clip.range(clip.sourceRange, withStart: segment.sourceTime(at: time)), showing: .start)
+    }
+
+    /// Cuts off everything after the frame at `time` (timeline time) in the clip under it;
+    /// that frame stays the clip's last.
+    func trimEnd(at time: CMTime) {
+        guard let segment = segment(at: time) else { return }
+        let clip = segment.clip
+        let end = segment.sourceTime(at: time) + clip.frameDuration
+        trim(clip.id, to: clip.range(clip.sourceRange, withEnd: end), showing: .end)
+    }
+
+    func resetTrim(_ id: Clip.ID) {
+        guard let clip = clips.first(where: { $0.id == id }) else { return }
+        trim(id, to: clip.fullRange)
+    }
+
+    // MARK: Undo
+
+    private struct Snapshot {
+        let clips: [Clip]
+        let selectedClipID: Clip.ID?
+    }
+
+    private var undoStack: [(name: String, snapshot: Snapshot)] = []
+    private var redoStack: [(name: String, snapshot: Snapshot)] = []
+    private static let undoLimit = 100
+
+    var canUndo: Bool { !undoStack.isEmpty }
+    var canRedo: Bool { !redoStack.isEmpty }
+    var undoActionName: String? { undoStack.last?.name }
+    var redoActionName: String? { redoStack.last?.name }
+
+    func undo() {
+        guard let entry = undoStack.popLast() else { return }
+        redoStack.append((entry.name, currentSnapshot))
+        restore(entry.snapshot)
+    }
+
+    func redo() {
+        guard let entry = redoStack.popLast() else { return }
+        undoStack.append((entry.name, currentSnapshot))
+        restore(entry.snapshot)
+    }
+
+    private var currentSnapshot: Snapshot { Snapshot(clips: clips, selectedClipID: selectedClipID) }
+
+    private func recordUndo(_ name: String) {
+        undoStack.append((name, currentSnapshot))
+        if undoStack.count > Self.undoLimit { undoStack.removeFirst() }
+        redoStack.removeAll()
+    }
+
+    private func restore(_ snapshot: Snapshot) {
+        clips = snapshot.clips
+        selectedClipID = snapshot.selectedClipID
     }
 }

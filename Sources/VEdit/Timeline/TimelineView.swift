@@ -2,21 +2,31 @@ import CoreMedia
 import SwiftUI
 
 /// The joined sequence: ruler (drag to scrub), a track with one strip per clip (click to select
-/// and seek, drag to reorder), and the playhead. The slider zooms.
+/// and seek, drag to reorder, drag an edge to trim), and the playhead. The slider zooms.
 struct TimelineView: View {
     @Environment(EditorProject.self) private var project
     @Environment(PlayerController.self) private var player
+    @Environment(TrimPreview.self) private var trimPreview
 
     @State private var zoom: Double = 1
     @State private var visibleRect: CGRect = .zero
     @State private var scrollPosition = ScrollPosition(edge: .leading)
     @State private var drag: ClipDrag?
+    @State private var trim: TrimDrag?
 
     private struct ClipDrag {
         let clipID: Clip.ID
         var translation: CGFloat = 0
         var isMoving = false
         var targetIndex: Int
+    }
+
+    /// A trim handle being dragged. The project is only changed when the drag ends.
+    private struct TrimDrag {
+        let clipID: Clip.ID
+        let edge: EditorProject.TrimEdge
+        let original: CMTimeRange
+        var proposed: CMTimeRange
     }
 
     private let rulerHeight: CGFloat = 22
@@ -81,10 +91,16 @@ struct TimelineView: View {
     }
 
     private func clipDetails(_ clip: Clip) -> String {
-        let fps = clip.frameRate == clip.frameRate.rounded()
-            ? String(Int(clip.frameRate)) : String(format: "%.2f", clip.frameRate)
-        return "\(Int(clip.naturalSize.width))×\(Int(clip.naturalSize.height)) · \(fps) fps"
+        var details = "\(Int(clip.naturalSize.width))×\(Int(clip.naturalSize.height))"
+            + " · \(OutputFormat.frameRateLabel(clip.frameRate)) fps"
             + (clip.hasAudio ? " · audio" : "")
+        if clip.isTrimmed {
+            let range = clip.sourceRange
+            details += " · uses \(Timecode.string(for: range.start, fps: clip.frameRate))"
+                + "–\(Timecode.string(for: range.end, fps: clip.frameRate))"
+                + " of \(Timecode.string(for: clip.duration, fps: clip.frameRate))"
+        }
+        return details
     }
 
     // MARK: Timeline
@@ -130,14 +146,21 @@ struct TimelineView: View {
         return ZStack(alignment: .topLeading) {
             ForEach(segments) { segment in
                 let isDragged = drag?.clipID == segment.id && drag?.isMoving == true
+                let activeTrim = trim?.clipID == segment.id ? trim : nil
                 ClipStripView(
                     clip: segment.clip,
-                    width: max(segment.duration.seconds * pixelsPerSecond, 2),
+                    range: activeTrim?.proposed ?? segment.clip.sourceRange,
+                    pixelsPerSecond: pixelsPerSecond,
                     height: stripHeight,
-                    isSelected: segment.id == project.selectedClipID
+                    isSelected: segment.id == project.selectedClipID,
+                    isTrimming: activeTrim != nil,
+                    onTrimChanged: { edge, dx in
+                        updateTrim(segment, edge: edge, translation: dx, pixelsPerSecond: pixelsPerSecond)
+                    },
+                    onTrimEnded: { _ in endTrim() }
                 )
-                .offset(x: positions[segment.id] ?? 0)
-                .zIndex(isDragged ? 1 : 0)
+                .offset(x: (positions[segment.id] ?? 0) + trimOffset(activeTrim, pixelsPerSecond: pixelsPerSecond))
+                .zIndex(isDragged || activeTrim != nil ? 1 : 0)
                 .opacity(isDragged ? 0.8 : 1)
                 .shadow(radius: isDragged ? 6 : 0)
                 .contextMenu { clipMenu(segment.clip) }
@@ -169,6 +192,9 @@ struct TimelineView: View {
 
     @ViewBuilder
     private func clipMenu(_ clip: Clip) -> some View {
+        Button("Reset Trim") { project.resetTrim(clip.id) }
+            .disabled(!clip.isTrimmed)
+        Divider()
         Button("Move Left") { project.move(clip.id, by: -1) }
             .disabled(!project.canMove(clip.id, by: -1))
         Button("Move Right") { project.move(clip.id, by: 1) }
@@ -190,6 +216,52 @@ struct TimelineView: View {
         .foregroundStyle(.red)
         .frame(width: 12, height: rulerHeight + stripHeight)
         .allowsHitTesting(false)
+    }
+
+    // MARK: Trimming
+
+    /// While the start is dragged, the clip's left edge follows the pointer (its end stays put);
+    /// the timeline closes up when the drag ends.
+    private func trimOffset(_ trim: TrimDrag?, pixelsPerSecond: Double) -> CGFloat {
+        guard let trim, trim.edge == .start else { return 0 }
+        return (trim.proposed.start - trim.original.start).seconds * pixelsPerSecond
+    }
+
+    private func updateTrim(_ segment: EditorProject.Segment, edge: EditorProject.TrimEdge,
+                            translation: CGFloat, pixelsPerSecond: Double) {
+        let clip = segment.clip
+        if trim?.clipID != segment.id || trim?.edge != edge {
+            if player.isPlaying { player.pause() }
+            trim = TrimDrag(clipID: clip.id, edge: edge, original: clip.sourceRange, proposed: clip.sourceRange)
+        }
+        guard var current = trim else { return }
+        let delta = Timecode.time(seconds: translation / pixelsPerSecond)
+        switch edge {
+        case .start:
+            current.proposed = clip.range(current.original, withStart: current.original.start + delta)
+            trimPreview.show(clip, at: current.proposed.start,
+                             caption: "Start \(Timecode.string(for: current.proposed.start, fps: clip.frameRate))"
+                                + " · \(durationLabel(current.proposed.duration, clip))")
+        case .end:
+            current.proposed = clip.range(current.original, withEnd: current.original.end + delta)
+            trimPreview.show(clip, at: current.proposed.end - clip.frameDuration,
+                             caption: "End \(Timecode.string(for: current.proposed.end, fps: clip.frameRate))"
+                                + " · \(durationLabel(current.proposed.duration, clip))")
+        }
+        trim = current
+    }
+
+    private func endTrim() {
+        defer {
+            trim = nil
+            trimPreview.hide()
+        }
+        guard let trim else { return }
+        project.trim(trim.clipID, to: trim.proposed, showing: trim.edge)
+    }
+
+    private func durationLabel(_ duration: CMTime, _ clip: Clip) -> String {
+        "duration \(Timecode.string(for: duration, fps: clip.frameRate))"
     }
 
     // MARK: Gestures

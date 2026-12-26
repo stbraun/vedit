@@ -5,11 +5,13 @@ struct ContentView: View {
     @Environment(PlayerController.self) private var player
     @State private var isDropTargeted = false
     @State private var playbackClipIDs: Set<Clip.ID> = []
+    @State private var trimPreview = TrimPreview()
 
     var body: some View {
         @Bindable var project = project
 
         content
+            .environment(trimPreview)
             .overlay { loadingOverlay }
             .overlay { dropHighlight }
             .dropDestination(for: URL.self) { urls, _ in
@@ -53,6 +55,7 @@ struct ContentView: View {
                 PlayerView(player: player.player)
                     .frame(minHeight: 200, maxHeight: .infinity)
                     .background(.black)
+                    .overlay { trimOverlay }
                 Divider()
                 TransportBar()
                 Divider()
@@ -85,8 +88,35 @@ struct ContentView: View {
             guard !Task.isCancelled else { return }
             player.load(sequence, keepPosition: keepPosition)
             playbackClipIDs = ids
+            if let time = project.pendingPlayhead {
+                project.pendingPlayhead = nil
+                player.seek(to: time)
+            }
         } catch {
             project.errorMessage = error.localizedDescription
+        }
+    }
+
+    /// The frame at the trim point while a trim handle is dragged.
+    @ViewBuilder
+    private var trimOverlay: some View {
+        if let caption = trimPreview.caption {
+            ZStack(alignment: .bottom) {
+                Color.black
+                if let image = trimPreview.image {
+                    Image(decorative: image, scale: 1)
+                        .resizable()
+                        .scaledToFit()
+                }
+                Text(caption)
+                    .font(.system(.title3, design: .monospaced))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 6))
+                    .padding(.bottom, 14)
+            }
+            .allowsHitTesting(false)
         }
     }
 

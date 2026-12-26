@@ -15,7 +15,8 @@ struct VEditApp: App {
         .defaultSize(width: 1100, height: 760)
         .commands {
             FileCommands(project: appDelegate.project)
-            ClipCommands(project: appDelegate.project)
+            EditCommands(project: appDelegate.project)
+            ClipCommands(project: appDelegate.project, player: appDelegate.player)
             PlaybackCommands(player: appDelegate.player)
         }
     }
@@ -38,12 +39,37 @@ struct FileCommands: Commands {
     }
 }
 
+struct EditCommands: Commands {
+    let project: EditorProject
+
+    var body: some Commands {
+        CommandGroup(replacing: .undoRedo) {
+            Button(project.undoActionName.map { "Undo \($0)" } ?? "Undo") { project.undo() }
+                .keyboardShortcut("z")
+                .disabled(!project.canUndo)
+            Button(project.redoActionName.map { "Redo \($0)" } ?? "Redo") { project.redo() }
+                .keyboardShortcut("z", modifiers: [.command, .shift])
+                .disabled(!project.canRedo)
+        }
+    }
+}
+
 struct ClipCommands: Commands {
     let project: EditorProject
+    let player: PlayerController
 
     var body: some Commands {
         CommandMenu("Clip") {
             let selected = project.selectedClipID
+            Button("Trim Start to Playhead") { project.trimStart(at: player.currentTime) }
+                .keyboardShortcut("i", modifiers: .option)
+                .disabled(project.isEmpty)
+            Button("Trim End to Playhead") { project.trimEnd(at: player.currentTime) }
+                .keyboardShortcut("o", modifiers: .option)
+                .disabled(project.isEmpty)
+            Button("Reset Trim") { if let selected { project.resetTrim(selected) } }
+                .disabled(!(project.selectedClip?.isTrimmed ?? false))
+            Divider()
             Button("Move Left") { if let selected { project.move(selected, by: -1) } }
                 .keyboardShortcut(.leftArrow, modifiers: [.command, .option])
                 .disabled(!project.canMove(selected, by: -1))
