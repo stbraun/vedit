@@ -24,7 +24,7 @@ enum AudioMixBuilder {
         let ducking = project.ducking
         let duckIntervals = ducking.intervals(sequence.voiceOverPlacements.compactMap { placement in
             guard let voiceOver = project.voiceOvers.first(where: { $0.id == placement.voiceOverID }),
-                  !voiceOver.audio.isMuted else { return nil }
+                  !voiceOver.audio.isMuted, !voiceOver.isDetachedSound else { return nil }
             return (placement.timeRange.start.seconds, placement.timeRange.end.seconds)
         })
         let ducks = ducking.isEnabled && !duckIntervals.isEmpty
@@ -40,27 +40,41 @@ enum AudioMixBuilder {
             guard let trackID = placement.audioTrackID,
                   let clip = project.clips.first(where: { $0.id == placement.clipID }) else { continue }
             let segment = placement.segment
+            // The sound's own range: with a split edit it starts or ends away from the picture.
+            let soundRange = segment.audioRange
+            let lead = segment.audioStartDelta
             let normalization = AudioLevels.normalizationGainDB(
                 analyses.analysis(for: clip.url), range: clip.sourceRange, normalization: project.normalization)
             let level = Double(AudioLevels.linear(AudioLevels.totalGainDB(clip.audio, normalizationDB: normalization)))
-            let duration = segment.duration.seconds
+            let duration = soundRange.duration.seconds
             let overlapIn = segment.overlapIn.seconds, overlapOut = segment.overlapOut.seconds
             let kindIn = segment.transitionIn?.kind, kindOut = clip.transition?.kind
             let settings = clip.audio
-            let ducked = duck(ducksOtherSound, offset: segment.start.seconds)
+            let ducked = duck(ducksOtherSound, offset: soundRange.start.seconds)
+            let clock = clip.sourceClock(timelineStart: 0)
+            let keyframed = settings.volumeKeyframes?.isEmpty == false
+            let sourceStart = clip.sourceRange.start.seconds, rate = clip.rate
+            /// Media seconds at `t` seconds into the sound.
+            let mediaTime = { (t: Double) -> Double in
+                segment.hasSplitEdit ? sourceStart + (t + lead) * rate : clock.mediaTime(at: t)
+            }
             let envelope = { (t: Double) -> Double in
                 level * AudioLevels.fadeEnvelope(at: t, duration: duration, settings: settings)
                     * transitionIn(at: t, overlap: overlapIn, kind: kindIn)
                     * transitionOut(at: duration - t, overlap: overlapOut, kind: kindOut)
                     * ducked.factor(t)
+                    * (keyframed ? Double(AudioLevels.linear(settings.keyframeGainDB(at: mediaTime(t)))) : 1)
             }
             let (fadeIn, fadeOut) = AudioLevels.fades(settings, duration: duration)
+            let keyframeTimes = (settings.volumeKeyframes ?? []).map {
+                clip.timelineOffset(atSourceOffset: $0.time - sourceStart) - lead
+            }
             let breakpoints: [Double] = [
                 0, overlapIn / 2, overlapIn, fadeIn,
                 duration - fadeOut, duration - overlapOut, duration - overlapOut / 2, duration,
-            ] + ducked.breakpoints
-            emit(envelope, over: segment.timeRange, breakpoints: breakpoints, to: input(for: trackID))
-            addCleanup(settings.cleanup, track: trackID, range: segment.timeRange)
+            ] + ducked.breakpoints + keyframeTimes
+            emit(envelope, over: soundRange, breakpoints: breakpoints, to: input(for: trackID))
+            addCleanup(settings.cleanup, track: trackID, range: soundRange)
         }
 
         if let trackID = sequence.musicTrackID, let coverage = sequence.musicCoverage, let music = project.music {
@@ -103,8 +117,13 @@ enum AudioMixBuilder {
             let duration = placement.timeRange.duration.seconds
             let settings = voiceOver.audio
             let (fadeIn, fadeOut) = AudioLevels.fades(settings, duration: duration)
-            emit({ level * AudioLevels.fadeEnvelope(at: $0, duration: duration, settings: settings) },
-                 over: placement.timeRange, breakpoints: [0, fadeIn, duration - fadeOut, duration],
+            // Voice-overs play at normal speed: media time = source start + offset.
+            let sourceStart = voiceOver.sourceRange.start.seconds
+            let keyframed = settings.volumeKeyframes?.isEmpty == false
+            emit({ level * AudioLevels.fadeEnvelope(at: $0, duration: duration, settings: settings)
+                    * (keyframed ? Double(AudioLevels.linear(settings.keyframeGainDB(at: sourceStart + $0))) : 1) },
+                 over: placement.timeRange,
+                 breakpoints: [0, fadeIn, duration - fadeOut, duration] + (settings.volumeKeyframes ?? []).map { $0.time - sourceStart },
                  to: input(for: placement.audioTrackID))
             addCleanup(settings.cleanup, track: placement.audioTrackID, range: placement.timeRange)
         }

@@ -55,6 +55,10 @@ struct Clip: Identifiable {
     var freezeDuration: Double?
     /// Speed changing within the clip; replaces `speed` while set.
     var speedRamp: SpeedRamp?
+    /// Split edit at the cut to the next clip, in timeline seconds: > 0 lets this clip's sound go on
+    /// under the next clip (L-cut), < 0 starts the next clip's sound early (J-cut). The other
+    /// clip's sound gives way by the same amount.
+    var audioCutOffset: Double?
 
     static let freezeRange: ClosedRange<Double> = 0.2...60
 
@@ -187,5 +191,49 @@ struct Clip: Identifiable {
         clip.reversedAsset = reversed
         clip.sourceRange = mirrored(sourceRange)
         return clip
+    }
+}
+
+/// Maps time on the timeline to time in a clip's original media, for the renderer (speed, ramps,
+/// freeze frames and reversed copies included). Paths measured in the media (stabilization,
+/// tracking, picture keyframes) are looked up with it.
+struct SourceClock: Hashable, Sendable {
+    /// Where the clip starts on the timeline, in seconds.
+    var timelineStart: Double
+    /// Start of the used range in the played asset (the reversed copy for a reversed clip).
+    var sourceStart: Double
+    var usedDuration: Double
+    var rate: Double
+    var ramp: SpeedRamp?
+    var isFreeze: Bool
+    /// The media's duration when a reversed copy is played (its time runs backwards).
+    var reversedDuration: Double?
+
+    /// Seconds into the original media shown at `time` (timeline seconds).
+    func mediaTime(at time: Double) -> Double {
+        let offset = max(time - timelineStart, 0)
+        let played: Double
+        if isFreeze {
+            played = sourceStart
+        } else if let ramp {
+            played = sourceStart + ramp.sourceFraction(atTimelineOffset: offset, duration: usedDuration) * usedDuration
+        } else {
+            played = sourceStart + offset * rate
+        }
+        return reversedDuration.map { $0 - played } ?? played
+    }
+}
+
+extension Clip {
+    func sourceClock(timelineStart: Double) -> SourceClock {
+        SourceClock(timelineStart: timelineStart, sourceStart: sourceRange.start.seconds,
+                    usedDuration: usedDuration.seconds, rate: rate, ramp: isFreezeFrame ? nil : speedRamp,
+                    isFreeze: isFreezeFrame, reversedDuration: isReversed ? duration.seconds : nil)
+    }
+
+    /// The used range in the original media (seconds), whichever way the clip plays.
+    var mediaRange: ClosedRange<Double> {
+        let start = sourceRange.start.seconds, end = sourceRange.end.seconds
+        return isReversed ? (duration.seconds - end)...(duration.seconds - start) : start...end
     }
 }

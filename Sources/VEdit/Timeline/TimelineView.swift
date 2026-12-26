@@ -35,6 +35,11 @@ struct TimelineView: View {
         var recordedUndo = false
     }
     @State private var chapterDrag: ChapterDrag?
+    @State private var markerDrag: ChapterDrag?
+    /// The marker whose note is being edited in a popover.
+    @State private var editingMarker: Marker.ID?
+    @AppStorage(BeatDisplay.defaultsKey) private var showsBeats = true
+    @AppStorage(TrimTool.defaultsKey) private var trimTool: TrimTool = .ripple
 
     /// A title or overlay block being moved or resized; undo is recorded with the first change.
     private struct LaneDrag {
@@ -64,6 +69,9 @@ struct TimelineView: View {
         let edge: EditorProject.TrimEdge
         let original: CMTimeRange
         var proposed: CMTimeRange
+        /// A roll, slip or slide edit (several clips change); nil for a ripple trim.
+        var tool: TrimTool = .ripple
+        var edit: TrimProposal?
     }
 
     private let rulerHeight: CGFloat = 22
@@ -112,6 +120,17 @@ struct TimelineView: View {
                     .lineLimit(1)
             }
             Spacer()
+            Picker("Trim Tool", selection: $trimTool) {
+                ForEach(TrimTool.allCases) { tool in
+                    Label(tool.title, systemImage: tool.systemImage).tag(tool)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+            .controlSize(.small)
+            .help("Trim tool — \(trimTool.title): \(trimTool.explanation)")
+            Divider().frame(height: 14)
             Button { project.requestImport(.append) } label: {
                 Label("Add Clips…", systemImage: "plus")
             }
@@ -217,6 +236,9 @@ struct TimelineView: View {
                 ForEach(project.chapters) { chapter in
                     chapterMarker(chapter, pixelsPerSecond: pixelsPerSecond)
                 }
+                ForEach(project.markers) { marker in
+                    markerFlag(marker, pixelsPerSecond: pixelsPerSecond)
+                }
                 if let snapGuide {
                     Rectangle()
                         .fill(.yellow)
@@ -248,26 +270,42 @@ struct TimelineView: View {
         return ZStack(alignment: .topLeading) {
             ForEach(segments) { segment in
                 let isDragged = drag?.group.contains(segment.id) == true && drag?.isMoving == true
-                let activeTrim = trim?.clipID == segment.id ? trim : nil
+                let activeTrim = trim?.clipID == segment.id && trim?.edit == nil ? trim : nil
+                let editRange = trim?.edit?.ranges[segment.id]
                 ClipStripView(
                     clip: segment.clip,
-                    range: activeTrim?.proposed ?? segment.clip.sourceRange,
+                    range: editRange ?? activeTrim?.proposed ?? segment.clip.sourceRange,
                     pixelsPerSecond: pixelsPerSecond,
                     height: stripHeight,
                     waveformHeight: waveformHeight,
                     audio: audioState(for: segment.clip),
                     isSelected: project.selectedClipIDs.contains(segment.id),
-                    isTrimming: activeTrim != nil,
+                    isTrimming: activeTrim != nil || editRange != nil,
                     onTrimChanged: { edge, dx in
                         updateTrim(segment, edge: edge, translation: dx, pixelsPerSecond: pixelsPerSecond)
                     },
-                    onTrimEnded: { _ in endTrim() }
+                    onTrimEnded: { _ in endTrim() },
+                    onVolumeKeyframe: { index, gain, began in
+                        if began { project.registerUndo("Volume Keyframe") }
+                        project.updateAudio(of: segment.id, undoName: nil) { audio in
+                            guard audio.volumeKeyframes?.indices.contains(index) == true else { return }
+                            audio.volumeKeyframes?[index].gainDB = min(max(gain, VolumeKeyframe.range.lowerBound),
+                                                                       VolumeKeyframe.range.upperBound)
+                        }
+                    }
                 )
-                .offset(x: (positions[segment.id] ?? 0) + trimOffset(activeTrim, pixelsPerSecond: pixelsPerSecond))
-                .zIndex(isDragged || activeTrim != nil ? 1 : 0)
+                .offset(x: (positions[segment.id] ?? 0) + trimOffset(activeTrim, pixelsPerSecond: pixelsPerSecond)
+                        + (trim?.edit?.shifts[segment.id] ?? 0) * pixelsPerSecond)
+                .zIndex(isDragged || activeTrim != nil || editRange != nil ? 1 : 0)
                 .opacity(isDragged ? 0.8 : 1)
                 .shadow(radius: isDragged ? 6 : 0)
                 .contextMenu { clipMenu(segment.clip) }
+            }
+            ForEach(segments.filter { $0.audioEndDelta != 0 }) { segment in
+                splitEditMarker(after: segment)
+                    .offset(x: segment.end.seconds * pixelsPerSecond - 11, y: stripHeight + 4)
+                    .opacity(drag?.isMoving == true || trim != nil ? 0 : 1)
+                    .zIndex(2)
             }
             ForEach(segments.filter { $0.overlapOut > .zero }) { segment in
                 transitionMarker(after: segment, pixelsPerSecond: pixelsPerSecond)
@@ -361,6 +399,20 @@ struct TimelineView: View {
             }
         }
         .disabled(project.clips.last?.id == clip.id)
+        Menu("Split Edit to Next Clip") {
+            Button("Normal Cut") { setSplitEdit(clip, nil) }
+            Divider()
+            ForEach([0.5, 1.0, 2.0], id: \.self) { seconds in
+                Button(String(format: "Next Sound Starts %.1f s Early (J-cut)", seconds)) { setSplitEdit(clip, -seconds) }
+            }
+            Divider()
+            ForEach([0.5, 1.0, 2.0], id: \.self) { seconds in
+                Button(String(format: "Sound Goes On %.1f s (L-cut)", seconds)) { setSplitEdit(clip, seconds) }
+            }
+        }
+        .disabled(project.clips.last?.id == clip.id || clip.transition != nil)
+        Button("Detach Audio") { Task { await project.detachAudio(clip.id) } }
+            .disabled(project.detachProblem(clip.id) != nil)
         Menu("Speed") {
             // (Freeze frames have a length instead.)
             ForEach(Speed.presets, id: \.self) { speed in
@@ -444,20 +496,42 @@ struct TimelineView: View {
         .help("\(kind.title), \(String(format: "%.2f", segment.overlapOut.seconds)) s — click to edit")
     }
 
+    /// A J or L badge on the cut where the sound and picture change at different moments.
+    private func splitEditMarker(after segment: EditorProject.Segment) -> some View {
+        let offset = segment.audioEndDelta
+        return Text(offset < 0 ? "J" : "L")
+            .font(.system(size: 10, weight: .heavy, design: .rounded))
+            .foregroundStyle(.black)
+            .frame(width: 22, height: 16)
+            .background(.yellow, in: RoundedRectangle(cornerRadius: 3))
+            .onTapGesture {
+                project.selectedClipID = segment.id
+                project.inspectorTab = .audio
+            }
+            .help(offset < 0
+                  ? String(format: "J-cut: the next clip's sound starts %.1f s before its picture — click to edit", -offset)
+                  : String(format: "L-cut: this clip's sound goes on %.1f s under the next clip — click to edit", offset))
+    }
+
+    private func setSplitEdit(_ clip: Clip, _ offset: Double?) {
+        project.updateClip(clip.id, undoName: offset == nil ? "Normal Cut" : "Split Edit") { $0.audioCutOffset = offset }
+    }
+
     // MARK: Titles and overlays
 
     /// Text titles above the clips: click to select, drag to move, drag an edge to change the length.
     private func titleRow(pixelsPerSecond: Double) -> some View {
         ZStack(alignment: .topLeading) {
             ForEach(project.titles) { title in
-                laneBlock(.title(title.id), label: title.text.isEmpty ? "Title" : title.text, systemImage: "textformat",
+                laneBlock(.title(title.id), label: title.displayName,
+                          systemImage: title.shape?.kind.systemImage ?? "textformat",
                           tint: .teal, start: title.start, duration: title.duration,
                           isSelected: title.id == project.selectedTitleID, pixelsPerSecond: pixelsPerSecond)
                     .contextMenu {
                         Button("Edit Title") { select(.title(title.id)) }
                         Button("Remove Title", role: .destructive) { project.removeTitle(title.id) }
                     }
-                    .help(title.text)
+                    .help(title.displayName)
             }
         }
     }
@@ -547,6 +621,72 @@ struct TimelineView: View {
         }
         .frame(width: 14, height: contentHeight)
         .offset(x: chapter.time * pixelsPerSecond - 7)
+    }
+
+    // MARK: Markers
+
+    /// A coloured pin on the ruler with a line through the lanes: click to go there, drag to
+    /// move, double-click to write a note.
+    private func markerFlag(_ marker: Marker, pixelsPerSecond: Double) -> some View {
+        VStack(spacing: 0) {
+            Image(systemName: "mappin")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(marker.tint.color)
+                .frame(width: 14, height: rulerHeight - 4)
+                .contentShape(Rectangle())
+                .onTapGesture(count: 2) { editingMarker = marker.id }
+                .gesture(markerGesture(marker, pixelsPerSecond: pixelsPerSecond))
+                .contextMenu {
+                    Button("Edit Note…") { editingMarker = marker.id }
+                    Picker("Colour", selection: Binding(
+                        get: { marker.tint },
+                        set: { tint in project.updateMarker(marker.id, undoName: "Marker Colour") { $0.tint = tint } })) {
+                        ForEach(Marker.Tint.allCases, id: \.self) { Text($0.name).tag($0) }
+                    }
+                    Divider()
+                    Button("Remove Marker", role: .destructive) { project.removeMarker(marker.id) }
+                    Button("Remove All Markers", role: .destructive) { project.removeAllMarkers() }
+                }
+                .popover(isPresented: Binding(
+                    get: { editingMarker == marker.id },
+                    set: { if !$0 { editingMarker = nil } })) {
+                    MarkerEditor(marker: marker)
+                }
+                .help(marker.note.isEmpty ? "Marker — double-click to add a note" : "Marker: \(marker.note)")
+            Rectangle()
+                .fill(marker.tint.color.opacity(0.6))
+                .frame(width: 1)
+                .allowsHitTesting(false)
+        }
+        .frame(width: 14, height: contentHeight)
+        .offset(x: marker.time * pixelsPerSecond - 7)
+    }
+
+    private func markerGesture(_ marker: Marker, pixelsPerSecond: Double) -> some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .global)
+            .onChanged { value in
+                if markerDrag == nil { markerDrag = ChapterDrag(id: marker.id, originalTime: marker.time) }
+                guard var current = markerDrag, abs(value.translation.width) >= 1 else { return }
+                if player.isPlaying { player.pause() }
+                var time = current.originalTime + value.translation.width / pixelsPerSecond
+                snapGuide = nil
+                if snapping, let hit = Snapping.snap(
+                    time, to: project.snapTargets(playhead: player.currentTime.seconds, excluding: .marker(marker.id)),
+                    tolerance: Snapping.distance / pixelsPerSecond) {
+                    time = hit
+                    snapGuide = hit
+                }
+                project.updateMarker(marker.id, undoName: current.recordedUndo ? nil : "Move Marker") { $0.time = time }
+                current.recordedUndo = true
+                markerDrag = current
+            }
+            .onEnded { value in
+                defer {
+                    markerDrag = nil
+                    snapGuide = nil
+                }
+                if abs(value.translation.width) < 1 { player.seek(toSeconds: marker.time) }
+            }
     }
 
     private func chapterGesture(_ chapter: Chapter, pixelsPerSecond: Double) -> some Gesture {
@@ -813,6 +953,9 @@ struct TimelineView: View {
                 sourceTime: { music.loops ? $0.truncatingRemainder(dividingBy: musicDuration) : $0 },
                 level: { gain * AudioLevels.fadeEnvelope(at: $0, duration: coverage, settings: settings) },
                 color: .purple)
+            if showsBeats {
+                beatTicks(pixelsPerSecond: pixelsPerSecond)
+            }
             Label(music.name + (music.loops ? " (loop)" : ""), systemImage: "music.note")
                 .font(.caption2.weight(.semibold))
                 .lineLimit(1)
@@ -829,9 +972,34 @@ struct TimelineView: View {
                 set: { loops in project.updateMusic(undoName: "Loop Music") { $0.loops = loops } }))
             Button("Replace Music…") { project.requestImport(.music) }
             Divider()
+            Toggle("Show Beats", isOn: $showsBeats)
+            BeatSplitMenu()
+            Divider()
             Button("Remove Music", role: .destructive) { project.removeMusic() }
         }
-        .help("Background music: \(music.name)")
+        .help("Background music: \(music.name)" + (project.musicTempo.map { String(format: " · about %.0f BPM", $0) } ?? ""))
+    }
+
+    /// Ticks at the music's beats; every fourth one (a bar in 4/4) is taller.
+    private func beatTicks(pixelsPerSecond: Double) -> some View {
+        let beats = project.musicBeats
+        return Canvas { context, size in
+            var minor = Path(), major = Path()
+            var lastX = -10.0
+            for (index, beat) in beats.enumerated() {
+                let x = beat * pixelsPerSecond
+                guard x - lastX >= 3 || index % 4 == 0 else { continue }
+                lastX = x
+                if index % 4 == 0 {
+                    major.addRect(CGRect(x: x - 0.5, y: 0, width: 1, height: size.height))
+                } else {
+                    minor.addRect(CGRect(x: x - 0.5, y: size.height * 0.55, width: 1, height: size.height * 0.45))
+                }
+            }
+            context.fill(minor, with: .color(.white.opacity(0.45)))
+            context.fill(major, with: .color(.white.opacity(0.8)))
+        }
+        .allowsHitTesting(false)
     }
 
     // MARK: Trimming
@@ -847,6 +1015,9 @@ struct TimelineView: View {
     private func updateTrim(_ segment: EditorProject.Segment, edge: EditorProject.TrimEdge,
                             translation: CGFloat, pixelsPerSecond: Double) {
         let clip = segment.clip
+        if trimTool == .roll, updateRoll(segment, edge: edge, translation: translation, pixelsPerSecond: pixelsPerSecond) {
+            return
+        }
         if trim?.clipID != segment.id || trim?.edge != edge {
             if player.isPlaying { player.pause() }
             trim = TrimDrag(clipID: clip.id, edge: edge, original: clip.sourceRange, proposed: clip.sourceRange)
@@ -889,7 +1060,87 @@ struct TimelineView: View {
             trimPreview.hide()
         }
         guard let trim else { return }
+        if let edit = trim.edit {
+            project.apply(edit, undoName: "\(trim.tool.title) Edit", keepsItemsInPlace: trim.tool == .slip)
+            return
+        }
         project.trim(trim.clipID, to: trim.proposed, showing: trim.edge)
+    }
+
+    /// A roll: the handle moves the cut it sits on. False when there is no neighbour on that
+    /// side (or it can't be rolled), so the handle trims as usual.
+    private func updateRoll(_ segment: EditorProject.Segment, edge: EditorProject.TrimEdge,
+                            translation: CGFloat, pixelsPerSecond: Double) -> Bool {
+        guard let index = project.clips.firstIndex(where: { $0.id == segment.id }) else { return false }
+        let cut = edge == .end ? index : index - 1
+        let segments = project.segments
+        guard cut >= 0, cut + 1 < segments.count, project.rollProposal(cutAfter: cut, by: 0) != nil else { return false }
+        if player.isPlaying, trim == nil { player.pause() }
+        let cutTime = segments[cut].end.seconds
+        var delta = translation / pixelsPerSecond
+        snapGuide = nil
+        if snapping {
+            let targets = project.snapTargets(playhead: player.currentTime.seconds)
+                .filter { abs($0 - cutTime) > 1e-6 }
+            if let hit = Snapping.snap(cutTime + delta, to: targets, tolerance: Snapping.distance / pixelsPerSecond) {
+                delta = hit - cutTime
+                snapGuide = hit
+            }
+        }
+        guard let proposal = project.rollProposal(cutAfter: cut, by: delta) else { return false }
+        let a = segments[cut].clip, b = segments[cut + 1].clip
+        trim = TrimDrag(clipID: segment.id, edge: edge, original: segment.clip.sourceRange,
+                        proposed: segment.clip.sourceRange, tool: .roll, edit: proposal)
+        if let out = proposal.ranges[a.id], let `in` = proposal.ranges[b.id] {
+            trimPreview.showPair(
+                (a, out.end - a.frameDuration, "Out \(Timecode.string(for: out.end, fps: a.frameRate))"),
+                (b, `in`.start, "In \(Timecode.string(for: `in`.start, fps: b.frameRate))"))
+        }
+        return true
+    }
+
+    /// Slip or slide while the clip body is dragged with that tool. False when the clip can't
+    /// be edited that way.
+    @discardableResult
+    private func updateBodyEdit(_ segment: EditorProject.Segment, translation: CGFloat, pixelsPerSecond: Double) -> Bool {
+        let clip = segment.clip
+        if player.isPlaying, trim == nil { player.pause() }
+        snapGuide = nil
+        switch trimTool {
+        case .slip:
+            // Dragging right brings earlier media into view, as if pulling the film along.
+            guard let proposal = project.slipProposal(clip.id, by: -translation / pixelsPerSecond * clip.rate),
+                  let range = proposal.ranges[clip.id] else { return false }
+            trim = TrimDrag(clipID: clip.id, edge: .start, original: clip.sourceRange, proposed: range,
+                            tool: .slip, edit: proposal)
+            trimPreview.showPair(
+                (clip, range.start, "In \(Timecode.string(for: range.start, fps: clip.frameRate))"),
+                (clip, range.end - clip.frameDuration, "Out \(Timecode.string(for: range.end, fps: clip.frameRate))"))
+        case .slide:
+            var delta = translation / pixelsPerSecond
+            if snapping {
+                let targets = project.snapTargets(playhead: player.currentTime.seconds, excluding: .clip(clip.id))
+                if let hit = Snapping.snapBlock(start: segment.start.seconds + delta, duration: segment.duration.seconds,
+                                                to: targets, tolerance: Snapping.distance / pixelsPerSecond) {
+                    delta = hit.start - segment.start.seconds
+                    snapGuide = hit.target
+                }
+            }
+            guard let proposal = project.slideProposal(clip.id, by: delta),
+                  let index = project.clips.firstIndex(where: { $0.id == clip.id }) else { return false }
+            let before = project.clips[index - 1], after = project.clips[index + 1]
+            trim = TrimDrag(clipID: clip.id, edge: .start, original: clip.sourceRange, proposed: clip.sourceRange,
+                            tool: .slide, edit: proposal)
+            if let out = proposal.ranges[before.id], let `in` = proposal.ranges[after.id] {
+                trimPreview.showPair(
+                    (before, out.end - before.frameDuration,
+                     "\(before.name) ends \(Timecode.string(for: out.end, fps: before.frameRate))"),
+                    (after, `in`.start, "\(after.name) starts \(Timecode.string(for: `in`.start, fps: after.frameRate))"))
+            }
+        case .ripple, .roll:
+            return false
+        }
+        return true
     }
 
     private func durationLabel(_ duration: CMTime, _ clip: Clip) -> String {
@@ -927,7 +1178,13 @@ struct TimelineView: View {
                     drag = ClipDrag(clipID: segment.id, group: group, targetIndex: group.count > 1 ? others : index)
                 }
                 guard var current = drag else { return }
-                if !current.isMoving, abs(value.translation.width) < dragThreshold { return }
+                if !current.isMoving, abs(value.translation.width) < dragThreshold, trim == nil { return }
+                if trimTool == .slip || trimTool == .slide {
+                    if let segment = segments.first(where: { $0.id == current.clipID }) {
+                        updateBodyEdit(segment, translation: value.translation.width, pixelsPerSecond: pixelsPerSecond)
+                    }
+                    return
+                }
                 current.isMoving = true
                 current.translation = value.translation.width
                 current.targetIndex = dropIndex(for: current, segments: segments, pixelsPerSecond: pixelsPerSecond)
@@ -936,7 +1193,9 @@ struct TimelineView: View {
             .onEnded { value in
                 defer { drag = nil }
                 guard let current = drag else { return }
-                if current.isMoving {
+                if trim?.edit != nil {
+                    endTrim()
+                } else if current.isMoving {
                     project.move(current.group, to: current.targetIndex)
                 } else {
                     let flags = NSEvent.modifierFlags

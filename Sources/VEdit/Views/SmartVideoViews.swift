@@ -6,6 +6,8 @@ struct PrivacyBlurSection: View {
     let onBegin: (String) -> Void
     /// Undo name for discrete changes, nil during slider drags.
     let onChange: (String?, (inout VideoSettings) -> Void) -> Void
+    /// Tracks a region from the playhead on (nil where tracking isn't offered).
+    var onTrack: ((PrivacyBlur.Region.ID) -> Void)? = nil
 
     private var blur: PrivacyBlur { video.privacyBlur ?? PrivacyBlur() }
 
@@ -24,12 +26,23 @@ struct PrivacyBlurSection: View {
             }
             ForEach(Array(blur.regions.enumerated()), id: \.element.id) { index, region in
                 DisclosureGroup {
-                    regionSlider("Left", region.x, 0...0.95, index) { $0.x = $1 }
-                    regionSlider("Top", region.y, 0...0.95, index) { $0.y = $1 }
-                    regionSlider("Width", region.width, 0.02...1, index) { $0.width = $1 }
-                    regionSlider("Height", region.height, 0.02...1, index) { $0.height = $1 }
+                    if region.track != nil {
+                        Text("Follows what it covered, from where it was tracked.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Button("Stop Tracking") { set("Stop Tracking") { $0.regions[index].track = nil } }
+                    } else {
+                        regionSlider("Left", region.x, 0...0.95, index) { $0.x = $1 }
+                        regionSlider("Top", region.y, 0...0.95, index) { $0.y = $1 }
+                        regionSlider("Width", region.width, 0.02...1, index) { $0.width = $1 }
+                        regionSlider("Height", region.height, 0.02...1, index) { $0.height = $1 }
+                        if let onTrack {
+                            Button("Track from Playhead") { onTrack(region.id) }
+                                .help("Place the region over the subject at the playhead first; it then follows the subject to the end of the clip.")
+                        }
+                    }
                 } label: {
                     HStack {
+                        if region.track != nil { Image(systemName: "scope") }
                         Text("Region \(index + 1)")
                         Spacer()
                         Button {
@@ -44,7 +57,7 @@ struct PrivacyBlurSection: View {
             }
             Button("Add Region") { set("Add Blur Region") { $0.regions.append(PrivacyBlur.Region()) } }
             Text("Faces are found in every frame; a face the detector misses for a moment shows briefly. "
-                 + "Regions are fixed parts of the picture, such as a number plate.")
+                 + "Regions are fixed parts of the picture, such as a number plate; tracked regions follow a moving one.")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }

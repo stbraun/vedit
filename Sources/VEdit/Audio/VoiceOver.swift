@@ -13,10 +13,15 @@ struct VoiceOver: Identifiable {
     /// The part of the file that is used.
     var sourceRange: CMTimeRange
     var audio = AudioSettings()
+    /// A clip's own sound, detached from its picture (doesn't duck the music like a voice-over).
+    var isDetachedSound = false
 
     static let minDuration = 0.2
 
-    var name: String { url.deletingPathExtension().lastPathComponent }
+    var name: String {
+        let base = url.deletingPathExtension().lastPathComponent
+        return isDetachedSound ? "\(base) (sound)" : base
+    }
     var duration: Double { sourceRange.duration.seconds }
     var end: Double { start + duration }
 

@@ -146,8 +146,12 @@ struct CaptionProjectTests {
         #expect(texts.filter { !$0.isEmpty } == ["Hello", "World"])
 
         let groups = try await asset.loadChapterMetadataGroups(bestMatchingPreferredLanguages: ["und", "en"])
-        let titles = groups.compactMap { group in
-            AVMetadataItem.metadataItems(from: group.items, filteredByIdentifier: .commonIdentifierTitle).first?.stringValue
+        var titles: [String] = []
+        for group in groups {
+            if let item = AVMetadataItem.metadataItems(from: group.items, filteredByIdentifier: .commonIdentifierTitle).first,
+               let title = try await item.load(.stringValue) {
+                titles.append(title)
+            }
         }
         #expect(titles == ["Opening", "Bars"])
         #expect(abs((groups.last?.timeRange.start.seconds ?? 0) - 10) < 0.05)

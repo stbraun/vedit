@@ -18,6 +18,8 @@ struct ClipStripView: View {
     let isTrimming: Bool
     var onTrimChanged: (EditorProject.TrimEdge, CGFloat) -> Void = { _, _ in }
     var onTrimEnded: (EditorProject.TrimEdge) -> Void = { _ in }
+    /// A volume keyframe dragged up or down: its index, the new gain, and whether the drag began.
+    var onVolumeKeyframe: (Int, Double, Bool) -> Void = { _, _, _ in }
 
     /// What the waveform row shows.
     enum AudioState {
@@ -28,6 +30,8 @@ struct ClipStripView: View {
 
     @State private var thumbnails = ThumbnailGenerator()
     @State private var isHovering = false
+    /// The volume keyframe being dragged and its gain when the drag began.
+    @State private var volumeDrag: (index: Int, startGain: Double)?
 
     private let handleWidth: CGFloat = 10
     /// Pixels per second of *source* time (the clip's speed stretches or squeezes it).
@@ -56,8 +60,10 @@ struct ClipStripView: View {
             }
             .frame(width: width, height: height, alignment: .leading)
             .clipped()
+            .overlay(alignment: .bottomLeading) { pictureKeyframes(width: width) }
             waveformRow(width: width)
                 .frame(width: width, height: waveformHeight)
+                .overlay(alignment: .topLeading) { volumeLine(width: width) }
         }
         .background(.black)
         .overlay(alignment: .topLeading) { nameLabel(width: width) }
@@ -153,11 +159,80 @@ struct ClipStripView: View {
                     analysis: analysis, pixelsPerSecond: pixelsPerSecond,
                     // Under a speed ramp, the source time follows the ramp.
                     sourceTime: { ramped ? start + mapping.sourceOffset(atTimelineOffset: $0) : start + $0 * speed },
-                    level: { gain * AudioLevels.fadeEnvelope(at: $0, duration: duration, settings: settings) })
+                    level: { t in
+                        let keyframes = settings.volumeKeyframes == nil ? 1
+                            : Double(AudioLevels.linear(settings.keyframeGainDB(
+                                at: ramped ? start + mapping.sourceOffset(atTimelineOffset: t) : start + t * speed)))
+                        return gain * AudioLevels.fadeEnvelope(at: t, duration: duration, settings: settings) * keyframes
+                    })
                 if gainDB == nil, width > 60 {
                     Image(systemName: "speaker.slash.fill").font(.caption).foregroundStyle(.secondary)
                 }
             }
+        }
+    }
+
+    /// Picture keyframes as diamonds along the bottom of the thumbnails.
+    @ViewBuilder
+    private func pictureKeyframes(width: CGFloat) -> some View {
+        if let frames = clip.video.animation?.keyframes, !frames.isEmpty {
+            ZStack(alignment: .bottomLeading) {
+                ForEach(Array(frames.enumerated()), id: \.offset) { _, frame in
+                    let played = clip.isReversed ? clip.duration.seconds - frame.time : frame.time
+                    let x = clip.timelineOffset(atSourceOffset: played - range.start.seconds) * pixelsPerSecond
+                    if x >= -4, x <= width + 4 {
+                        Image(systemName: "diamond.fill")
+                            .font(.system(size: 8))
+                            .foregroundStyle(.yellow)
+                            .shadow(radius: 1)
+                            .offset(x: x - 4, y: -2)
+                    }
+                }
+            }
+            .frame(width: width, alignment: .bottomLeading)
+            .allowsHitTesting(false)
+        }
+    }
+
+    /// The volume keyframes as a yellow line with points that can be dragged up or down.
+    @ViewBuilder
+    private func volumeLine(width: CGFloat) -> some View {
+        if clip.playsAudio, let frames = clip.audio.volumeKeyframes, !frames.isEmpty {
+            let range = VolumeKeyframe.range
+            let y = { (gain: Double) in self.waveformHeight * (1 - (gain - range.lowerBound) / (range.upperBound - range.lowerBound)) }
+            let points = frames.map { frame in
+                CGPoint(x: clip.timelineOffset(atSourceOffset: frame.time - self.range.start.seconds) * pixelsPerSecond,
+                        y: y(frame.gainDB))
+            }
+            ZStack(alignment: .topLeading) {
+                Path { path in
+                    path.move(to: CGPoint(x: 0, y: points[0].y))
+                    for point in points { path.addLine(to: point) }
+                    path.addLine(to: CGPoint(x: width, y: points[points.count - 1].y))
+                }
+                .stroke(Color.yellow.opacity(0.9), lineWidth: 1.5)
+                .allowsHitTesting(false)
+                ForEach(Array(points.enumerated()), id: \.offset) { index, point in
+                    Circle()
+                        .fill(Color.yellow)
+                        .frame(width: 9, height: 9)
+                        .contentShape(Rectangle().inset(by: -4))
+                        .offset(x: point.x - 4.5, y: point.y - 4.5)
+                        .highPriorityGesture(DragGesture(minimumDistance: 1)
+                            .onChanged { value in
+                                let began = volumeDrag == nil
+                                if began { volumeDrag = (index, frames[index].gainDB) }
+                                guard let drag = volumeDrag else { return }
+                                let gain = drag.startGain
+                                    - Double(value.translation.height) / Double(waveformHeight) * (range.upperBound - range.lowerBound)
+                                onVolumeKeyframe(drag.index, (gain * 2).rounded() / 2, began)
+                            }
+                            .onEnded { _ in volumeDrag = nil })
+                        .help(String(format: "Volume keyframe: %+.1f dB. Drag up or down.", frames[index].gainDB))
+                }
+            }
+            .frame(width: width, height: waveformHeight, alignment: .topLeading)
+            .clipped()
         }
     }
 

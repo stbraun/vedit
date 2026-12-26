@@ -11,6 +11,8 @@ struct AudioSettings: Equatable, Codable {
     var fadeOut: Double = 0
     /// EQ, noise reduction and compression (missing in projects from before 0.3).
     var cleanup: AudioCleanup?
+    /// The volume line: extra gain at moments of the media (added in 0.4).
+    var volumeKeyframes: [VolumeKeyframe]?
 
     static let gainRange: ClosedRange<Double> = -30...12
     static let maxFade: Double = 10

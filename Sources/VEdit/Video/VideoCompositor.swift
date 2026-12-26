@@ -127,6 +127,7 @@ final class VideoCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
         key.duration = 0
         key.fadeIn = 0
         key.fadeOut = 0
+        key.follow = nil
         let cacheKey = TitleCacheKey(title: key, width: renderSize.width, height: renderSize.height)
         if let image = titleCache.withLock({ $0[cacheKey] }) { return image }
         guard let image = FrameRenderer.renderTitle(title, renderSize: renderSize) else { return nil }

@@ -79,12 +79,19 @@ enum HelpTopic: String, CaseIterable, Identifiable, Hashable {
         ]
         case .timeline: [
             HelpSection(nil, [
-                "The timeline shows the joined video from left to right, with a time ruler, the clips with thumbnails and waveforms, and rows for titles, overlays, voice-overs, subtitles and background music. Chapter markers are green flags on the ruler.",
+                "The timeline shows the joined video from left to right, with a time ruler, the clips with thumbnails and waveforms, and rows for titles, overlays, voice-overs, subtitles and background music. Chapter markers are green flags on the ruler; your own markers are coloured pins.",
                 "Click or drag anywhere in the timeline to move the playhead; the preview follows. The slider above it zooms; **Fit** shows the whole video.",
                 "Click a clip to select it: the inspector then shows its settings. Right-click a clip, title or overlay for a menu of what you can do with it.",
             ]),
             HelpSection("Snapping", [
-                "While you drag a clip edge, a title, overlay, voice-over, subtitle or chapter, or the playhead, it snaps to nearby clip edges, marks, the playhead and the edges of other items. A yellow line shows where. **View › Snapping** (N) turns it off and on.",
+                "While you drag a clip edge, a title, overlay, voice-over, subtitle, chapter or marker, or the playhead, it snaps to nearby clip edges, marks, markers, the playhead, the edges of other items and the beats of the music. A yellow line shows where. **View › Snapping** (N) turns it off and on.",
+            ]),
+            HelpSection("Markers", [
+                "**Clip › Add Marker** (M) pins a marker to the playhead's position: a reminder for yourself, never exported. Double-click its pin on the ruler to write a note and choose its colour; drag it to move it; right-click it to remove it. **Go to Previous Marker** (⌥←) and **Go to Next Marker** (⌥→) jump between them. Markers move along with the pictures when you trim or delete, and are saved with the project.",
+            ]),
+            HelpSection("Beats", [
+                "VEdit finds the beats of the background music on its own. They are ticks in the music row (a taller one every fourth beat) and the tempo is shown when you hover over it. Cuts, titles and the playhead snap to them. **View › Show Beats** hides them.",
+                "**Clip › Split Selected Clips at Beats** cuts the selected clips on every beat, every second beat or every fourth beat, in one step you can undo, so the pictures change with the music.",
             ]),
             HelpSection("Selecting several clips", [
                 "⌘-click clips to add them to the selection or take them out; ⇧-click selects every clip between the selected one and the one you click. **Edit › Select All Clips** (⌥⌘A) selects all. Drag one of the selected clips to move them together; **Move Left**, **Move Right** and **Delete** act on all of them. The inspector shows the clip you clicked last.",
@@ -101,6 +108,13 @@ enum HelpTopic: String, CaseIterable, Identifiable, Hashable {
             HelpSection("Trimming", [
                 "Drag the handle at the start or end of a clip to cut off its beginning or end. While you drag, the preview shows the frame at the new edge.",
                 "**Clip › Trim Start to Playhead** (⌥I) and **Trim End to Playhead** (⌥O) cut the clip under the playhead exactly there. **Reset Trim** brings the whole clip back.",
+            ]),
+            HelpSection("Ripple, roll, slip and slide", [
+                "The buttons above the timeline choose what dragging on the clips does. **Ripple**, the usual tool, trims with the handles and moves what follows; dragging a clip reorders.",
+                "**Roll** moves a cut: drag the handle between two clips, and one gets longer while the other gets shorter. Nothing else moves.",
+                "**Slip** keeps a clip's place and length but shows an earlier or later part of its media: drag the clip.",
+                "**Slide** moves a clip between its neighbours: the clip before it gets longer and the one after it shorter (or the other way round), so the total length stays.",
+                "While you roll, slip or slide, the preview shows two frames side by side: both sides of the edit. These tools need media to spare beyond the clips' ends, and they leave clips with a speed ramp and freeze frames alone. **View › Trim Tool** chooses the tool too.",
             ]),
             HelpSection("Splitting and duplicating", [
                 "**Clip › Split at Playhead** (⌘B) cuts the clip under the playhead into two clips that keep its settings.",
@@ -135,6 +149,15 @@ enum HelpTopic: String, CaseIterable, Identifiable, Hashable {
                 "Choose **Ramp** to change the speed within the clip. Click the graph to add a speed point, drag it up or down (it snaps to common speeds), and double-click it to remove it; the speed changes smoothly between points. **Presets** has slow motion in the middle, a fast middle, speeding up and slowing down. The clip's length on the timeline follows.",
                 "**Transition to next** blends the clip into the following one: **Cross Dissolve** or **Dip to Black**, with its duration. The two clips overlap for that time, so the video gets shorter.",
             ]),
+            HelpSection("Stabilize", [
+                "**Stabilize** smooths shaky handheld footage. VEdit measures how the camera moves in every frame (on your Mac, with the Vision framework), then moves and slightly enlarges the picture to cancel the shake. **Smoothing** sets how steady it gets: more smoothing needs more zoom, shown next to it. Measure again after trimming the clip much longer. It works for overlays too.",
+            ]),
+            HelpSection("Picture keyframes", [
+                "**Picture Keyframes** animate the colour and framing within a clip. Move the playhead, set the colour and zoom, and click **Add Keyframe at Playhead**; between keyframes the picture changes smoothly. With keyframes, the colour sliders edit the keyframe at the playhead (or add one there). Keyframes are diamonds on the clip and stay with the pictures when you trim.",
+            ]),
+            HelpSection("Finish: denoise, sharpen, vignette", [
+                "**Finish** reduces noise in dark or grainy footage, sharpens soft pictures, and darkens the corners with a vignette.",
+            ]),
             HelpSection("Crop and orientation", [
                 "Crop each edge, rotate in steps of 90°, and flip horizontally or vertically. **Framing** decides whether a clip of another shape is fitted into the frame with black bars (**Fit**) or fills it (**Fill**).",
             ]),
@@ -154,12 +177,20 @@ enum HelpTopic: String, CaseIterable, Identifiable, Hashable {
             ]),
             HelpSection("Blurring faces and regions", [
                 "**Blur Faces & Regions** hides faces, number plates or screens. **Blur faces** finds faces in every frame and blurs them; **Add Region** blurs a fixed rectangle you place with its position and size. Choose blur or pixelate and the strength. It works on clips and on overlays.",
+                "**Track from Playhead** makes a region follow what it covers (a face turning away, a car driving by): place the region over it at the playhead, then click the button. VEdit tracks it through the clip; **Stop Tracking** fixes it in place again.",
                 "For an overlay, **Remove the background behind people** keeps only the people in the picture, like a green screen without the green.",
             ]),
         ]
         case .audio: [
             HelpSection("Clip sound", [
                 "In the **Audio** tab, set the volume of the selected clip, mute it, and fade its sound in and out. The waveform in the timeline shows the result.",
+            ]),
+            HelpSection("Volume keyframes", [
+                "**Volume Keyframes** change the volume within a clip or voice-over: add a keyframe at the playhead and set its level. The yellow line over the waveform shows the volume; drag its points up or down.",
+            ]),
+            HelpSection("J- and L-cuts", [
+                "In a J-cut you hear the next clip before you see it; in an L-cut the sound of a clip goes on under the next one. Set it with **Split edit** in the Audio tab or **Split Edit to Next Clip** in the clip's context menu. A yellow J or L at the cut shows it; click it to change it. The clips need media beyond the cut, and a cut with a transition has no split edit.",
+                "**Detach Audio** (in the Clip menu, the Audio tab or the context menu) moves a clip's sound into the voice-over row, where you can move and trim it on its own. The clip is muted.",
             ]),
             HelpSection("Cleanup and EQ", [
                 "**Cleanup & EQ** improves recorded speech. **Enhance voice** sets everything at once; or set it yourself: **Low cut** removes rumble below 80 Hz, the three bands raise or lower the bass, the voice range and the treble, **Noise reduction** lowers steady background noise between words, and **Compression** evens out loud and quiet parts. It is available for clips, music and voice-overs and applies to playback and export.",
@@ -183,6 +214,15 @@ enum HelpTopic: String, CaseIterable, Identifiable, Hashable {
             HelpSection("Titles", [
                 "**Clip › Add Title at Playhead** (⌘T) adds text over the video. In the **Text** tab, type the text and choose its position, size, colour and an optional background box. Set when it starts, how long it stays, and its fade.",
                 "In the timeline, drag a title to move it, or drag its ends to change when it starts and stops.",
+            ]),
+            HelpSection("Title styles and animation", [
+                "**Template** sets up a lower third, a banner, a centred title, a caption or typewriter text in one click. **Style** draws the text plainly, as a lower third with an accent bar, or as a full-width banner; **Second line** adds a smaller line below. **Animation** fades the title, slides it up or in from the left, pops it in, or types it letter by letter.",
+            ]),
+            HelpSection("Shapes", [
+                "**Clip › Add Shape at Playhead** adds a rectangle, rounded rectangle, ellipse or arrow, in the title row. Set its colour, size, outline or fill and rotation in the Text tab: point at something, or frame it.",
+            ]),
+            HelpSection("Following a subject", [
+                "**Follow Subject…** (in the Text and Overlays tabs) makes a title or overlay move with something in the video. Drag a box around the subject in the preview; VEdit tracks it and the item keeps its distance to it. **Stop Following** keeps the item in one place again.",
             ]),
             HelpSection("Overlays and picture-in-picture", [
                 "**Clip › Add Overlay at Playhead…** (⇧⌘O) shows a picture or a movie over the main video: a logo, a watermark or a second camera. PNG pictures keep their transparency.",
@@ -241,7 +281,7 @@ enum HelpTopic: String, CaseIterable, Identifiable, Hashable {
         ]
         case .shortcuts: [
             HelpSection(nil, [
-                "Shortcuts without ⌘ (Space, arrows, I, O, J, K, L, N, ⌫ and the ⌥ letters) go to a text field instead while you type in one.",
+                "Shortcuts without ⌘ (Space, arrows, I, O, J, K, L, M, N, ⌫ and the ⌥ keys) go to a text field instead while you type in one.",
             ]),
         ]
         case .troubleshooting: [
@@ -315,6 +355,9 @@ enum HelpContent {
             Shortcut(keys: "I", action: "Mark in"),
             Shortcut(keys: "O", action: "Mark out"),
             Shortcut(keys: "⌥X", action: "Clear marks"),
+            Shortcut(keys: "M", action: "Add a marker at the playhead"),
+            Shortcut(keys: "⌥←", action: "Go to the previous marker"),
+            Shortcut(keys: "⌥→", action: "Go to the next marker"),
             Shortcut(keys: "⇧⌫", action: "Ripple delete the marked range"),
             Shortcut(keys: "⌥⌘←", action: "Move the selected clips left"),
             Shortcut(keys: "⌥⌘→", action: "Move the selected clips right"),

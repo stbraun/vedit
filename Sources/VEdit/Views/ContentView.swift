@@ -101,6 +101,12 @@ struct ContentView: View {
                     .frame(minHeight: 200, maxHeight: .infinity)
                     .background(.black)
                     .overlay { trimOverlay }
+                    .overlay {
+                        if let target = project.followRequest {
+                            SubjectPickerView(target: target, aspect: project.outputFormat.size.cgSize.width
+                                              / max(project.outputFormat.size.cgSize.height, 1))
+                        }
+                    }
                 if showScopes {
                     Divider()
                     ScopesView()
@@ -163,22 +169,35 @@ struct ContentView: View {
     @ViewBuilder
     private var trimOverlay: some View {
         if let caption = trimPreview.caption {
-            ZStack(alignment: .bottom) {
-                Color.black
-                if let image = trimPreview.image {
-                    Image(decorative: image, scale: 1)
-                        .resizable()
-                        .scaledToFit()
+            if let second = trimPreview.secondCaption {
+                HStack(spacing: 2) {
+                    trimFrame(trimPreview.image, caption: caption)
+                    trimFrame(trimPreview.secondImage, caption: second)
                 }
-                Text(caption)
-                    .font(.system(.title3, design: .monospaced))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 6))
-                    .padding(.bottom, 14)
+                .background(Color.black)
+                .allowsHitTesting(false)
+            } else {
+                trimFrame(trimPreview.image, caption: caption)
+                    .allowsHitTesting(false)
             }
-            .allowsHitTesting(false)
+        }
+    }
+
+    private func trimFrame(_ image: CGImage?, caption: String) -> some View {
+        ZStack(alignment: .bottom) {
+            Color.black
+            if let image {
+                Image(decorative: image, scale: 1)
+                    .resizable()
+                    .scaledToFit()
+            }
+            Text(caption)
+                .font(.system(trimPreview.isTwoUp ? .body : .title3, design: .monospaced))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 6))
+                .padding(.bottom, 14)
         }
     }
 

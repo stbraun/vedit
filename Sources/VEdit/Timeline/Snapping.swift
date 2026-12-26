@@ -38,12 +38,14 @@ enum SnapExclusion: Equatable {
     case subtitle(Subtitle.ID)
     case chapter(Chapter.ID)
     case voiceOver(VoiceOver.ID)
+    case marker(Marker.ID)
     case playhead
 }
 
 extension EditorProject {
     /// Times (timeline seconds) that dragged edges and the playhead snap to: start and end,
-    /// clip edges, marks, titles, overlays and overlay keyframes, voice-overs, subtitles, chapters and the playhead.
+    /// clip edges, marks, titles, overlays and overlay keyframes, voice-overs, subtitles, chapters,
+    /// markers, the music's beats (while shown) and the playhead.
     func snapTargets(playhead: Double?, excluding exclusion: SnapExclusion? = nil) -> [Double] {
         var targets: [Double] = [0, totalDuration.seconds]
         for segment in segments where exclusion != .clip(segment.id) {
@@ -64,6 +66,8 @@ extension EditorProject {
             targets += [voiceOver.start, voiceOver.end]
         }
         targets += chapters.filter { exclusion != .chapter($0.id) }.map(\.time)
+        targets += markers.filter { exclusion != .marker($0.id) }.map(\.time)
+        if BeatDisplay.isOn { targets += musicBeats }
         if let playhead, exclusion != .playhead { targets.append(playhead) }
         return targets
     }

@@ -112,7 +112,11 @@ enum SequenceBuilder {
             var audioTrackID: CMPersistentTrackID?
             if hasAudio, clip.playsAudio, let sourceAudio = try await clip.asset.loadTracks(withMediaType: .audio).first {
                 let track = audioTracks[lane % audioTracks.count]
-                try insert(clip, from: sourceAudio, into: track, at: segment.start)
+                if segment.hasSplitEdit {
+                    try insertSound(of: segment, from: sourceAudio, into: track)
+                } else {
+                    try insert(clip, from: sourceAudio, into: track, at: segment.start)
+                }
                 audioTrackID = track.trackID
             }
             placements.append(.init(clipID: clip.id, videoTrackID: videoTracks[lane].trackID,
@@ -236,6 +240,30 @@ enum SequenceBuilder {
         }
     }
 
+    /// A clip's sound with a split edit: it starts and ends where `segment.audioRange` says,
+    /// taking the media before or after the clip's used range (constant speed only).
+    private static func insertSound(of segment: TimelineSegment, from source: AVAssetTrack,
+                                    into track: AVMutableCompositionTrack) throws {
+        let clip = segment.clip
+        let timeline = segment.audioRange
+        guard timeline.duration > .zero else { return }
+        let trackEnd = track.timeRange.end.isNumeric ? track.timeRange.end : .zero
+        // Neighbouring sound ranges meet exactly; never insert into what is already there.
+        let at = max(timeline.start, trackEnd)
+        if at > trackEnd { track.insertEmptyTimeRange(CMTimeRange(start: trackEnd, end: at)) }
+        let skipped = (at - timeline.start).seconds
+        let rate = clip.rate
+        let sourceStart = max(clip.sourceRange.start.seconds + (segment.audioStartDelta + skipped) * rate, 0)
+        let sourceEnd = min(clip.sourceRange.end.seconds + segment.audioEndDelta * rate, clip.duration.seconds)
+        let range = CMTimeRange(start: Timecode.time(seconds: sourceStart), end: Timecode.time(seconds: sourceEnd))
+        guard range.duration > .zero else { return }
+        try track.insertTimeRange(range, of: source, at: at)
+        let length = timeline.end - at
+        if length > .zero, length != range.duration {
+            track.scaleTimeRange(CMTimeRange(start: at, duration: range.duration), toDuration: length)
+        }
+    }
+
     /// One instruction per time slice: a clip alone, or two clips blending in a transition.
     static func makeVideoComposition(placements: [JoinedSequence.Placement], overlays: [JoinedSequence.OverlayPlacement] = [],
                                      project: ProjectSnapshot, renderSize: CGSize, frameRate: Double) -> AVVideoComposition {
@@ -243,7 +271,8 @@ enum SequenceBuilder {
             guard let overlay = project.overlays.first(where: { $0.id == placement.overlayID }) else { return nil }
             return (placement.timeRange, .init(trackID: placement.videoTrackID, overlay: OverlayRender(
                 sourceTransform: overlay.clip.preferredTransform, video: overlay.clip.video, layout: overlay.layout,
-                start: placement.timeRange.start.seconds, duration: placement.timeRange.duration.seconds)))
+                start: placement.timeRange.start.seconds, duration: placement.timeRange.duration.seconds,
+                sourceStart: overlay.clip.mediaRange.lowerBound)))
         }
         /// The overlays visible somewhere in `range`.
         func overlaysIn(_ range: CMTimeRange) -> [CompositionInstruction.OverlayLayer] {
@@ -255,7 +284,8 @@ enum SequenceBuilder {
             let clip = project.clips.first { $0.id == placement.clipID } ?? segment.clip
             return .init(trackID: placement.videoTrackID, clip: ClipRender(
                 sourceTransform: clip.preferredTransform, video: clip.video,
-                timelineStart: segment.start.seconds, timelineDuration: segment.duration.seconds))
+                timelineStart: segment.start.seconds, timelineDuration: segment.duration.seconds,
+                clock: clip.sourceClock(timelineStart: segment.start.seconds)))
         }
 
         var instructions: [CompositionInstruction] = []
