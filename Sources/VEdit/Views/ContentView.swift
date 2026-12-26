@@ -1,5 +1,6 @@
 import AVFoundation
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ContentView: View {
     @Environment(EditorProject.self) private var project
@@ -19,11 +20,11 @@ struct ContentView: View {
             .overlay { dropHighlight }
             .dropDestination(for: URL.self) { urls, _ in
                 guard !urls.isEmpty else { return false }
-                Task { await project.receive(urls: urls) }
+                Task { await ProjectDocument.receive(urls, into: project) }
                 return true
             } isTargeted: { isDropTargeted = $0 }
             .fileImporter(isPresented: $project.isImporterPresented,
-                          allowedContentTypes: project.importMode == .music ? MusicTrack.supportedTypes : Clip.supportedTypes,
+                          allowedContentTypes: importTypes,
                           allowsMultipleSelection: project.importMode != .music) { result in
                 if case .success(let urls) = result {
                     Task { await project.importPicked(urls: urls) }
@@ -32,7 +33,7 @@ struct ContentView: View {
             .sheet(isPresented: $project.isExportPresented) {
                 ExportSheet()
             }
-            .alert("Could not open video",
+            .alert("Something went wrong",
                    isPresented: Binding(get: { project.errorMessage != nil },
                                         set: { if !$0 { project.errorMessage = nil } })) {
                 Button("OK", role: .cancel) {}
@@ -41,7 +42,7 @@ struct ContentView: View {
             }
             // Files opened from Finder ("Open With", double-click, dock drop).
             .onOpenURL { url in
-                Task { await project.receive(urls: [url]) }
+                Task { await ProjectDocument.receive([url], into: project) }
             }
             .task(id: project.sequenceKey) {
                 await rebuildPlayback()
@@ -58,6 +59,7 @@ struct ContentView: View {
                 player.setVideoComposition(updated.videoComposition)
             }
             .navigationTitle(title)
+            .background(WindowDocumentState(project: project, url: project.projectURL, isEdited: project.hasUnsavedChanges))
     }
 
     @ViewBuilder
@@ -100,10 +102,15 @@ struct ContentView: View {
     }
 
     private var title: String {
-        switch project.clips.count {
-        case 0: "VEdit"
-        case 1: project.clips[0].name
-        default: "\(project.clips[0].name) + \(project.clips.count - 1) more"
+        project.isEmpty && project.projectURL == nil ? "VEdit" : project.displayName
+    }
+
+    /// Open… also opens projects; music and overlays take media only.
+    private var importTypes: [UTType] {
+        switch project.importMode {
+        case .music: MusicTrack.supportedTypes
+        case .replace: [ProjectFile.contentType] + Clip.supportedTypes
+        case .append, .overlay: Clip.supportedTypes
         }
     }
 
@@ -180,7 +187,7 @@ struct ContentView: View {
         ContentUnavailableView {
             Label("No Video", systemImage: "film.stack")
         } description: {
-            Text("Open one or more QuickTime movies (.mov) or drop them here. They are joined in order.")
+            Text("Open one or more movies (.mov, .mp4, .m4v) or images, or drop them here. They are joined in order.")
         } actions: {
             Button("Open…") { project.requestImport(.replace) }
                 .buttonStyle(.borderedProminent)

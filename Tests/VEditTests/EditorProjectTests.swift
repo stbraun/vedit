@@ -86,8 +86,8 @@ struct EditorProjectTests {
 
 @MainActor
 struct ClipLoadingErrorTests {
-    @Test(arguments: ["mp4", "txt"])
-    func rejectsNonMov(ext: String) async throws {
+    @Test(arguments: ["txt", "avi"])
+    func rejectsUnsupportedTypes(ext: String) async throws {
         let url = Fixtures.temporaryURL(ext)
         try Data("not a movie".utf8).write(to: url)
         defer { try? FileManager.default.removeItem(at: url) }
@@ -99,6 +99,15 @@ struct ClipLoadingErrorTests {
         await project.open(url: url)
         #expect(project.clips.isEmpty)
         #expect(project.errorMessage != nil)
+    }
+
+    @Test func reportsCorruptMP4AndImage() async throws {
+        for ext in ["mp4", "png"] {
+            let url = Fixtures.temporaryURL(ext)
+            try Data("not a movie".utf8).write(to: url)
+            defer { try? FileManager.default.removeItem(at: url) }
+            await #expect(throws: (any Error).self) { try await Clip.load(from: url) }
+        }
     }
 
     @Test func reportsCorruptMov() async throws {

@@ -50,6 +50,20 @@ enum AudioMixBuilder {
                  over: coverage, breakpoints: [0, fadeIn, duration - fadeOut, duration], to: input(for: trackID))
         }
 
+        for placement in sequence.overlayPlacements {
+            guard let trackID = placement.audioTrackID,
+                  let overlay = project.overlays.first(where: { $0.id == placement.overlayID }) else { continue }
+            let clip = overlay.clip
+            let normalization = AudioLevels.normalizationGainDB(
+                analyses.analysis(for: clip.url), range: clip.sourceRange, normalization: project.normalization)
+            let level = Double(AudioLevels.linear(AudioLevels.totalGainDB(clip.audio, normalizationDB: normalization)))
+            let duration = placement.timeRange.duration.seconds
+            let settings = clip.audio
+            let (fadeIn, fadeOut) = AudioLevels.fades(settings, duration: duration)
+            emit({ level * AudioLevels.fadeEnvelope(at: $0, duration: duration, settings: settings) },
+                 over: placement.timeRange, breakpoints: [0, fadeIn, duration - fadeOut, duration], to: input(for: trackID))
+        }
+
         guard !inputs.isEmpty else { return nil }
         let mix = AVMutableAudioMix()
         mix.inputParameters = inputs.keys.sorted().compactMap { inputs[$0] }
@@ -59,6 +73,7 @@ enum AudioMixBuilder {
     /// Files whose analysis the mix depends on.
     static func analyzedURLs(_ project: ProjectSnapshot) -> [URL] {
         project.clips.filter(\.hasAudio).map(\.url) + (project.music.map { [$0.url] } ?? [])
+            + project.overlays.filter(\.isAudible).map(\.clip.url)
     }
 
     /// Incoming clip during a transition: rises over the overlap (dissolve) or over its second

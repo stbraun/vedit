@@ -9,7 +9,7 @@ enum ClipLoadError: LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .unsupportedFormat(let ext):
-            "Unsupported file type “.\(ext)”. Only QuickTime movies (.mov) are supported for now."
+            "Unsupported file type “.\(ext)”. Use movies (.mov, .mp4, .m4v) or images (PNG, JPEG, HEIC, TIFF…)."
         case .notPlayable:
             "The file can't be played. It may be damaged or use an unsupported codec."
         case .noVideoTrack:
@@ -18,12 +18,15 @@ enum ClipLoadError: LocalizedError, Equatable {
     }
 }
 
-/// A source video placed in the project. `sourceRange` is the part of the source that is used
-/// (the whole file for now; trimming edits it later).
+/// A source video (or still image) placed in the project. `sourceRange` is the part of the source
+/// that is used. A still image is edited through a generated movie (`StillImage`): `url` is the
+/// image, `asset` the movie.
 struct Clip: Identifiable {
-    let id = UUID()
+    var id = UUID()
     let url: URL
     let asset: AVURLAsset
+    /// Whether the clip shows a still image (no audio; any length up to `StillImage.movieDuration`).
+    var isStill = false
     let duration: CMTime
     /// Display size, with the track's rotation applied.
     let naturalSize: CGSize
@@ -56,7 +59,11 @@ struct Clip: Identifiable {
     // MARK: Trimming
 
     var fullRange: CMTimeRange { CMTimeRange(start: .zero, duration: duration) }
-    var isTrimmed: Bool { sourceRange != fullRange }
+    /// The range of a newly added clip: the whole movie, or the default length of an image.
+    var defaultRange: CMTimeRange {
+        isStill ? CMTimeRange(start: .zero, duration: StillImage.defaultDuration) : fullRange
+    }
+    var isTrimmed: Bool { sourceRange != defaultRange }
     var frameDuration: CMTime { Timecode.frameDuration(fps: frameRate) }
 
     /// `time` rounded to the nearest frame boundary of this clip.
@@ -78,7 +85,8 @@ struct Clip: Identifiable {
         return CMTimeRange(start: start, end: newEnd)
     }
 
-    static let supportedTypes: [UTType] = [.quickTimeMovie]
+    static let movieTypes: [UTType] = [.quickTimeMovie, .mpeg4Movie, UTType("com.apple.m4v-video") ?? .mpeg4Movie]
+    static let supportedTypes: [UTType] = movieTypes + [.image]
 
     static func isSupported(_ url: URL) -> Bool {
         guard let type = UTType(filenameExtension: url.pathExtension) else { return false }
@@ -87,8 +95,10 @@ struct Clip: Identifiable {
 
     static func load(from url: URL) async throws -> Clip {
         guard isSupported(url) else { throw ClipLoadError.unsupportedFormat(url.pathExtension) }
+        let isStill = StillImage.isImage(url)
+        let mediaURL = isStill ? try await StillImage.movie(for: url) : url
 
-        let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        let asset = AVURLAsset(url: mediaURL, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         let (duration, isPlayable) = try await asset.load(.duration, .isPlayable)
         guard isPlayable else { throw ClipLoadError.notPlayable }
 
@@ -100,17 +110,21 @@ struct Clip: Identifiable {
         let rotated = CGRect(origin: .zero, size: size).applying(transform).size
         let hasAudio = try await !asset.loadTracks(withMediaType: .audio).isEmpty
 
-        return Clip(
+        var clip = Clip(
             url: url,
             asset: asset,
+            isStill: isStill,
             duration: duration,
             naturalSize: CGSize(width: abs(rotated.width), height: abs(rotated.height)),
             trackSize: size,
             preferredTransform: transform,
             videoCodec: formats.first.map { CMFormatDescriptionGetMediaSubType($0) } ?? 0,
-            frameRate: fps > 0 ? Double(fps) : 30,
+            // A still's movie has only two frames; edit it at a normal frame rate.
+            frameRate: isStill ? StillImage.frameRate : (fps > 0 ? Double(fps) : 30),
             hasAudio: hasAudio,
             sourceRange: CMTimeRange(start: .zero, duration: duration)
         )
+        clip.sourceRange = clip.defaultRange
+        return clip
     }
 }

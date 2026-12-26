@@ -2,7 +2,7 @@ import CoreGraphics
 import Foundation
 
 /// Output dimensions, always even (encoders require it).
-struct OutputSize: Hashable {
+struct OutputSize: Hashable, Codable {
     let width: Int
     let height: Int
 
@@ -31,8 +31,9 @@ struct OutputFormat: Equatable {
     var label: String { "\(size.label), \(OutputFormat.frameRateLabel(frameRate)) fps" }
 
     /// The largest clip (by pixel area, the earliest one on a tie) defines the default format.
+    /// Images alone (a slideshow) default to 1080p.
     static func automatic(for clips: [Clip]) -> OutputFormat {
-        guard let largest = largestClip(in: clips) else {
+        guard let largest = largestClip(in: clips), !largest.isStill else {
             return OutputFormat(size: OutputSize(width: 1920, height: 1080), frameRate: 30)
         }
         return OutputFormat(size: OutputSize(largest.naturalSize), frameRate: normalized(largest.frameRate))
@@ -44,8 +45,11 @@ struct OutputFormat: Equatable {
         return OutputFormat(size: size ?? automatic.size, frameRate: frameRate ?? automatic.frameRate)
     }
 
+    /// The largest video clip; images only count when there are no videos (a photo shouldn't
+    /// make the output 4000 pixels wide).
     static func largestClip(in clips: [Clip]) -> Clip? {
-        clips.reduce(nil as Clip?) { best, clip in
+        let videos = clips.filter { !$0.isStill }
+        return (videos.isEmpty ? clips : videos).reduce(nil as Clip?) { best, clip in
             guard let best else { return clip }
             return OutputSize(clip.naturalSize).area > OutputSize(best.naturalSize).area ? clip : best
         }

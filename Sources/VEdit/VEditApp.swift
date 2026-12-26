@@ -27,13 +27,26 @@ struct FileCommands: Commands {
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
-            Button("Open…") { project.requestImport(.replace) }
-                .keyboardShortcut("o")
+            Button("New Project") {
+                if ProjectDocument.confirmDiscardingChanges(project) { project.newProject() }
+            }
+            .keyboardShortcut("n")
+            Button("Open…") {
+                if ProjectDocument.confirmDiscardingChanges(project) { project.requestImport(.replace) }
+            }
+            .keyboardShortcut("o")
             Button("Add Clips…") { project.requestImport(.append) }
                 .keyboardShortcut("i")
             Button(project.music == nil ? "Add Music…" : "Replace Music…") { project.requestImport(.music) }
                 .keyboardShortcut("m", modifiers: [.command, .shift])
                 .disabled(project.isEmpty)
+            Divider()
+            Button("Save Project") { ProjectDocument.save(project) }
+                .keyboardShortcut("s")
+                .disabled(project.isEmpty && project.projectURL == nil)
+            Button("Save Project As…") { ProjectDocument.save(project, as: true) }
+                .keyboardShortcut("s", modifiers: [.command, .shift])
+                .disabled(project.isEmpty && project.projectURL == nil)
             Divider()
             Button("Export…") { project.isExportPresented = true }
                 .keyboardShortcut("e")
@@ -61,6 +74,13 @@ struct ClipCommands: Commands {
     let project: EditorProject
     let player: PlayerController
 
+    /// What Delete removes: the selected title, else the selected overlay, else the selected clip.
+    private var removeTitle: String {
+        if project.selectedTitleID != nil { return "Remove Title" }
+        if project.selectedOverlayID != nil { return "Remove Overlay" }
+        return "Remove from Timeline"
+    }
+
     var body: some Commands {
         CommandMenu("Clip") {
             let selected = project.selectedClipID
@@ -73,6 +93,26 @@ struct ClipCommands: Commands {
             Button("Reset Trim") { if let selected { project.resetTrim(selected) } }
                 .disabled(!(project.selectedClip?.isTrimmed ?? false))
             Divider()
+            Button("Split at Playhead") { project.split(at: player.currentTime) }
+                .keyboardShortcut("b")
+                .disabled(project.isEmpty)
+            Button("Duplicate") { if let selected { project.duplicate(selected) } }
+                .keyboardShortcut("d")
+                .disabled(selected == nil)
+            Divider()
+            Button("Mark In") { project.setMarkIn(player.currentTime) }
+                .keyboardShortcut("i", modifiers: [])
+                .disabled(project.isEmpty)
+            Button("Mark Out") { project.setMarkOut(player.currentTime) }
+                .keyboardShortcut("o", modifiers: [])
+                .disabled(project.isEmpty)
+            Button("Clear Marks") { project.clearMarks() }
+                .keyboardShortcut("x", modifiers: .option)
+                .disabled(project.markIn == nil && project.markOut == nil)
+            Button("Ripple Delete Marked Range") { project.rippleDelete() }
+                .keyboardShortcut(.delete, modifiers: .shift)
+                .disabled(project.markedRange == nil)
+            Divider()
             Button("Move Left") { if let selected { project.move(selected, by: -1) } }
                 .keyboardShortcut(.leftArrow, modifiers: [.command, .option])
                 .disabled(!project.canMove(selected, by: -1))
@@ -83,16 +123,21 @@ struct ClipCommands: Commands {
             Button("Add Title at Playhead") { project.addTitle(at: player.currentTime.seconds) }
                 .keyboardShortcut("t")
                 .disabled(project.isEmpty)
+            Button("Add Overlay at Playhead…") { project.requestOverlayImport(at: player.currentTime.seconds) }
+                .keyboardShortcut("o", modifiers: [.command, .shift])
+                .disabled(project.isEmpty)
             Divider()
-            Button(project.selectedTitleID != nil ? "Remove Title" : "Remove from Timeline") {
+            Button(removeTitle) {
                 if let title = project.selectedTitleID {
                     project.removeTitle(title)
+                } else if let overlay = project.selectedOverlayID {
+                    project.removeOverlay(overlay)
                 } else if let selected {
                     project.remove(selected)
                 }
             }
             .keyboardShortcut(.delete, modifiers: [])
-            .disabled(selected == nil && project.selectedTitleID == nil)
+            .disabled(selected == nil && project.selectedTitleID == nil && project.selectedOverlayID == nil)
         }
     }
 }
@@ -149,26 +194,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // `swift run VEdit a.mov b.mov` opens the files, joined in that order.
         let urls = Self.fileArguments(Array(CommandLine.arguments.dropFirst()))
-        if !urls.isEmpty {
+        if let projectFile = urls.first(where: ProjectFile.isProjectFile) {
+            Task { await project.openProject(at: projectFile) }
+        } else if !urls.isEmpty {
             Task { await project.open(urls: urls) }
         }
     }
 
-    /// The Playback and Clip menus use Space, arrows, Home/End and Delete without modifiers.
-    /// Menu shortcuts win over the focused view, so while a text field is being edited those keys
+    /// Several menu shortcuts have no ⌘ or ⌃ (Space, arrows, Home/End, Delete, I/O, ⌥-letters).
+    /// Menu shortcuts win over the focused view, so while a text field is being edited such keys
     /// are handed to it directly instead. Returns true when the event was delivered that way.
     static func routeToTextField(_ event: NSEvent) -> Bool {
-        let modifiers = event.modifierFlags.intersection([.command, .control, .option])
-        guard modifiers.isEmpty, let window = event.window,
-              window.firstResponder is NSTextView,
-              let key = event.charactersIgnoringModifiers?.unicodeScalars.first
+        guard event.modifierFlags.intersection([.command, .control]).isEmpty,
+              let window = event.window, window.firstResponder is NSTextView
         else { return false }
-        let menuKeys: Set<Int> = [
-            0x20, // space
-            NSLeftArrowFunctionKey, NSRightArrowFunctionKey, NSHomeFunctionKey, NSEndFunctionKey,
-            0x7F, NSDeleteFunctionKey, // delete, forward delete
-        ]
-        guard menuKeys.contains(Int(key.value)) else { return false }
         window.sendEvent(event)
         return true
     }
@@ -186,4 +225,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        ProjectDocument.confirmDiscardingChanges(project) ? .terminateNow : .terminateCancel
+    }
 }

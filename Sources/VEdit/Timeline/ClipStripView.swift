@@ -35,18 +35,25 @@ struct ClipStripView: View {
 
     var body: some View {
         let width = max(range.duration.seconds * sourceScale, 2)
-        let fullWidth = max(clip.duration.seconds * sourceScale, 1)
         let tileWidth = max(height * clip.aspectRatio, 16)
-        let count = min(max(Int((fullWidth / tileWidth).rounded(.up)), 1), 300)
-        let stride = fullWidth / Double(count)
+        // A still shows one picture, repeated; a movie's thumbnails cover the whole source.
+        let fullWidth = clip.isStill ? width : max(clip.duration.seconds * sourceScale, 1)
+        let count = clip.isStill ? 1 : min(max(Int((fullWidth / tileWidth).rounded(.up)), 1), 300)
+        let stride = clip.isStill ? tileWidth : fullWidth / Double(count)
         let request = ThumbnailGenerator.Request(
             count: count, tileWidth: stride, tileHeight: height,
-            rangeStart: 0, rangeDuration: clip.duration.seconds)
+            rangeStart: 0, rangeDuration: clip.isStill ? 0.1 : clip.duration.seconds)
 
         VStack(spacing: 0) {
-            thumbnailRow(count: count, stride: stride, fullWidth: fullWidth, request: request)
-                .frame(width: width, height: height, alignment: .leading)
-                .clipped()
+            Group {
+                if clip.isStill {
+                    stillRow(width: width, tileWidth: tileWidth, request: request)
+                } else {
+                    thumbnailRow(count: count, stride: stride, fullWidth: fullWidth, request: request)
+                }
+            }
+            .frame(width: width, height: height, alignment: .leading)
+            .clipped()
             waveformRow(width: width)
                 .frame(width: width, height: waveformHeight)
         }
@@ -90,13 +97,32 @@ struct ClipStripView: View {
         .offset(x: -range.start.seconds * sourceScale)
     }
 
+    private func stillRow(width: CGFloat, tileWidth: CGFloat, request: ThumbnailGenerator.Request) -> some View {
+        let tiles = max(Int((width / tileWidth).rounded(.up)), 1)
+        return HStack(spacing: 0) {
+            ForEach(0..<tiles, id: \.self) { _ in
+                Group {
+                    if thumbnails.current == request, let image = thumbnails.images[0] {
+                        Image(decorative: image, scale: 1).resizable().aspectRatio(contentMode: .fill)
+                    } else {
+                        Rectangle().fill(.quaternary)
+                    }
+                }
+                .frame(width: tileWidth, height: height)
+                .clipped()
+            }
+        }
+    }
+
     @ViewBuilder
     private func waveformRow(width: CGFloat) -> some View {
         ZStack {
             Color(white: 0.12)
             switch audio {
             case .none:
-                if width > 60 { Text("no audio").font(.caption2).foregroundStyle(.secondary) }
+                if clip.isStill, width > 60 {
+                    Label("image", systemImage: "photo").font(.caption2).foregroundStyle(.secondary)
+                } else if width > 60 { Text("no audio").font(.caption2).foregroundStyle(.secondary) }
             case .analyzing:
                 if width > 60 { Text("analyzing…").font(.caption2).foregroundStyle(.secondary) }
             case .ready(let analysis, let gainDB):

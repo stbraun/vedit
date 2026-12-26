@@ -16,11 +16,18 @@ enum Fixtures {
     /// 3 s of `sampleB` stored 1280×720 with a 90° rotation: displays as 720×1280.
     static let samplePortrait = samplesDirectory.appendingPathComponent("sample-portrait.mov")
 
+    /// 3 s of `sampleB` in an MPEG-4 file.
+    static let sampleMP4 = samplesDirectory.appendingPathComponent("sample.mp4")
+    /// 1600×1200 JPEG.
+    static let photo = samplesDirectory.appendingPathComponent("photo.jpg")
+    /// 400×200 PNG: transparent, with an opaque yellow 200×100 box in the middle.
+    static let logo = samplesDirectory.appendingPathComponent("logo.png")
+
     /// 6 s stereo 44.1 kHz AAC music.
     static let music = samplesDirectory.appendingPathComponent("music.m4a")
 
     static var available: Bool {
-        [sample, sampleB, sampleSmall, samplePortrait, music].allSatisfy { FileManager.default.fileExists(atPath: $0.path) }
+        [sample, sampleB, sampleSmall, samplePortrait, sampleMP4, photo, logo, music].allSatisfy { FileManager.default.fileExists(atPath: $0.path) }
     }
 
     static func temporaryURL(_ ext: String) -> URL {

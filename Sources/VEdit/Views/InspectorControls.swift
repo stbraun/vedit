@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The inspector panel: one tab each for picture, sound and titles.
+/// The inspector panel: one tab each for picture, sound, titles and overlays.
 struct InspectorView: View {
     @Environment(EditorProject.self) private var project
 
@@ -19,6 +19,7 @@ struct InspectorView: View {
             case .video: VideoInspector()
             case .audio: AudioInspector()
             case .text: TextInspector()
+            case .overlays: OverlayInspector()
             }
         }
     }

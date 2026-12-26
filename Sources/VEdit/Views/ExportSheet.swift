@@ -1,12 +1,13 @@
 import AppKit
 import SwiftUI
 
-/// Asks for the target format, then joins all clips and writes them to one .mov file.
+/// Asks for the target format, then joins all clips and writes them to one .mov or .mp4 file.
 struct ExportSheet: View {
     @Environment(EditorProject.self) private var project
     @Environment(\.dismiss) private var dismiss
     @State private var exporter = Exporter()
     @State private var preset: ExportPreset = .h264
+    @AppStorage("exportContainer") private var container: ExportContainer = .mov
 
     private var format: OutputFormat { project.outputFormat }
     private var automatic: OutputFormat { OutputFormat.automatic(for: project.clips) }
@@ -92,6 +93,18 @@ struct ExportSheet: View {
                     }
                     .labelsHidden()
                 }
+                GridRow {
+                    Text("File type:").foregroundStyle(.secondary)
+                    Picker("File type", selection: $container) {
+                        ForEach(ExportContainer.allCases) { container in
+                            Text(container.title).tag(container)
+                                .selectionDisabled(!preset.supports(container))
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
+                }
                 GridRow(alignment: .top) {
                     Text("Encoding:").foregroundStyle(.secondary)
                     Picker("Encoding", selection: $preset) {
@@ -134,6 +147,9 @@ struct ExportSheet: View {
         .onAppear { preset = canPassthrough ? .passthrough : .h264 }
         .onChange(of: canPassthrough) { _, possible in
             if !possible, preset == .passthrough { preset = .h264 }
+        }
+        .onChange(of: preset) { _, preset in
+            if !preset.supports(container) { container = .mov }
         }
     }
 
@@ -187,11 +203,12 @@ struct ExportSheet: View {
 
     private func chooseDestinationAndExport() {
         let panel = NSSavePanel()
-        panel.allowedContentTypes = Clip.supportedTypes
+        panel.allowedContentTypes = [container.contentType]
         panel.canCreateDirectories = true
-        panel.nameFieldStringValue = "Joined.mov"
+        panel.nameFieldStringValue = "Joined.\(container.fileExtension)"
         panel.directoryURL = project.clips.first?.url.deletingLastPathComponent()
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        exporter.start(project.snapshot, analyses: project.analyses, format: format, preset: preset, to: url)
+        exporter.start(project.snapshot, analyses: project.analyses, format: format, preset: preset,
+                       container: container, to: url)
     }
 }

@@ -2,7 +2,7 @@ import AVFoundation
 import UniformTypeIdentifiers
 
 /// Level controls for one audio source (a clip's sound or the music track).
-struct AudioSettings: Equatable {
+struct AudioSettings: Equatable, Codable {
     /// Gain in dB on top of normalization.
     var gainDB: Double = 0
     var isMuted = false
@@ -17,7 +17,7 @@ struct AudioSettings: Equatable {
 }
 
 /// Loudness normalization for the whole project (EBU R128 integrated loudness).
-struct Normalization: Equatable {
+struct Normalization: Equatable, Codable {
     var isEnabled = false
     var targetLUFS: Double = -16
 

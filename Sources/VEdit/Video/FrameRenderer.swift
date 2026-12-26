@@ -13,6 +13,17 @@ struct ClipRender: Sendable {
     let timelineDuration: Double
 }
 
+/// What the renderer needs to draw one overlay at a given time.
+struct OverlayRender: Sendable {
+    let sourceTransform: CGAffineTransform
+    /// Picture processing (crop, orientation, colour, look); fit and fades are not used.
+    let video: VideoSettings
+    let layout: OverlayLayout
+    /// The overlay's place on the timeline, in seconds.
+    let start: Double
+    let duration: Double
+}
+
 /// The image-processing pipeline, as pure Core Image functions. Images use Core Image coordinates
 /// (origin bottom left); every step returns an image whose extent starts at the origin.
 enum FrameRenderer {
@@ -30,6 +41,50 @@ enum FrameRenderer {
         let fade = fadeLevel(at: time - clip.timelineStart, duration: clip.timelineDuration,
                              fadeIn: clip.video.fadeIn, fadeOut: clip.video.fadeOut)
         return fade < 1 ? scaleBrightness(image, by: fade) : image
+    }
+
+    /// An overlay's picture placed in the output frame (transparent elsewhere), or nil when it is
+    /// invisible at `time`. Alpha in the source (a PNG logo) is kept.
+    static func processOverlay(_ source: CIImage, overlay: OverlayRender, renderSize: CGSize, time: Double) -> CIImage? {
+        let layout = overlay.layout
+        guard time >= overlay.start - 1e-6, time < overlay.start + overlay.duration else { return nil }
+        let opacity = layout.opacity(at: time - overlay.start, duration: overlay.duration)
+        guard opacity > 0 else { return nil }
+        var image = orient(source, transform: overlay.sourceTransform)
+        image = crop(image, overlay.video.crop)
+        image = rotateAndFlip(image, rotation: overlay.video.rotation,
+                              flipHorizontal: overlay.video.flipHorizontal, flipVertical: overlay.video.flipVertical)
+        image = adjustColor(image, overlay.video.color)
+        image = applyLook(image, look: overlay.video.look, lut: overlay.video.lut, intensity: overlay.video.lookIntensity)
+        guard image.extent.width > 0, image.extent.height > 0 else { return nil }
+
+        let frame = overlayFrame(layout, aspect: image.extent.width / image.extent.height, renderSize: renderSize)
+        let scale = frame.width / image.extent.width
+        image = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+            .transformed(by: CGAffineTransform(translationX: frame.minX, y: frame.minY))
+        if layout.border {
+            let line = max(2, (renderSize.height * 0.004).rounded())
+            image = image.composited(over: CIImage(color: .white).cropped(to: frame.insetBy(dx: -line, dy: -line)))
+        }
+        if opacity < 1 {
+            // Premultiplied pixels: colour and alpha scale together.
+            let f = CGFloat(opacity)
+            let filter = CIFilter.colorMatrix()
+            filter.inputImage = image
+            filter.aVector = CIVector(x: 0, y: 0, z: 0, w: f)
+            image = filter.outputImage ?? image
+        }
+        return image
+    }
+
+    /// The overlay's rectangle in Core Image coordinates (origin bottom left) for a picture with
+    /// aspect ratio `aspect` (width / height).
+    static func overlayFrame(_ layout: OverlayLayout, aspect: Double, renderSize: CGSize) -> CGRect {
+        let width = renderSize.width * min(max(layout.width, OverlayLayout.widthRange.lowerBound), OverlayLayout.widthRange.upperBound)
+        let height = width / max(aspect, 0.01)
+        let centerX = layout.centerX * renderSize.width
+        let centerY = (1 - layout.centerY) * renderSize.height
+        return CGRect(x: centerX - width / 2, y: centerY - height / 2, width: width, height: height)
     }
 
     /// Applies a track's `preferredTransform` (defined in AVFoundation's y-down coordinates).

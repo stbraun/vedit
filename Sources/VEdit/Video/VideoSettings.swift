@@ -3,7 +3,7 @@ import CoreMedia
 import Foundation
 
 /// Per-clip image processing, applied by `FrameRenderer` in the order the properties are listed.
-struct VideoSettings: Equatable, Sendable {
+struct VideoSettings: Equatable, Sendable, Codable {
     var crop = CropInsets()
     /// Extra rotation in 90° steps, clockwise, after the source's own orientation.
     var rotation: Rotation = .none
@@ -24,7 +24,7 @@ struct VideoSettings: Equatable, Sendable {
     var isNeutral: Bool { self == VideoSettings() }
 }
 
-enum Rotation: Int, CaseIterable, Sendable {
+enum Rotation: Int, CaseIterable, Sendable, Codable {
     case none = 0, clockwise90 = 90, upsideDown = 180, counterClockwise90 = 270
 
     var rotatedClockwise: Rotation { Rotation(rawValue: (rawValue + 90) % 360)! }
@@ -32,7 +32,7 @@ enum Rotation: Int, CaseIterable, Sendable {
     var swapsDimensions: Bool { self == .clockwise90 || self == .counterClockwise90 }
 }
 
-enum FitMode: String, CaseIterable, Sendable {
+enum FitMode: String, CaseIterable, Sendable, Codable {
     /// Whole picture visible, black bars where the aspect ratio differs.
     case fit
     /// Output filled, picture cropped where the aspect ratio differs.
@@ -40,13 +40,13 @@ enum FitMode: String, CaseIterable, Sendable {
 }
 
 /// Fractions (0...0.45) cut from each edge of the oriented source picture.
-struct CropInsets: Equatable, Sendable {
+struct CropInsets: Equatable, Sendable, Codable {
     var left = 0.0, right = 0.0, top = 0.0, bottom = 0.0
     static let maxInset = 0.45
     var isZero: Bool { self == CropInsets() }
 }
 
-struct ColorAdjustments: Equatable, Sendable {
+struct ColorAdjustments: Equatable, Sendable, Codable {
     /// Exposure in stops (EV), -2...2.
     var exposure = 0.0
     /// Contrast factor, 0.5...1.5.
@@ -61,7 +61,7 @@ struct ColorAdjustments: Equatable, Sendable {
     var isNeutral: Bool { self == ColorAdjustments() }
 }
 
-enum Look: String, CaseIterable, Identifiable, Sendable {
+enum Look: String, CaseIterable, Identifiable, Sendable, Codable {
     case none, blackAndWhite, noir, sepia, vivid, fade, chrome, instant, cool, warm
 
     var id: String { rawValue }
@@ -83,7 +83,7 @@ enum Look: String, CaseIterable, Identifiable, Sendable {
 }
 
 /// A 3D colour lookup table loaded from a .cube file, ready for `CIColorCubeWithColorSpace`.
-struct ColorCube: Equatable, Sendable {
+struct ColorCube: Equatable, Sendable, Codable {
     let name: String
     let dimension: Int
     /// RGBA float32 entries, red varying fastest.
@@ -91,6 +91,22 @@ struct ColorCube: Equatable, Sendable {
     private let id = UUID()
 
     static func == (a: ColorCube, b: ColorCube) -> Bool { a.id == b.id }
+
+    private enum CodingKeys: String, CodingKey { case name, dimension, data }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(name: try container.decode(String.self, forKey: .name),
+                  dimension: try container.decode(Int.self, forKey: .dimension),
+                  data: try container.decode(Data.self, forKey: .data))
+    }
+
+    func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(name, forKey: .name)
+        try container.encode(dimension, forKey: .dimension)
+        try container.encode(data, forKey: .data)
+    }
 
     init(name: String, dimension: Int, data: Data) {
         self.name = name
@@ -145,8 +161,8 @@ struct ColorCube: Equatable, Sendable {
 }
 
 /// How one clip hands over to the next.
-struct Transition: Equatable, Sendable {
-    enum Kind: String, CaseIterable, Identifiable, Sendable {
+struct Transition: Equatable, Sendable, Codable {
+    enum Kind: String, CaseIterable, Identifiable, Sendable, Codable {
         case crossDissolve, dipToBlack
         var id: String { rawValue }
         var title: String {
@@ -175,8 +191,8 @@ enum Speed {
 }
 
 /// Text drawn over the video between `start` and `start + duration` (timeline seconds).
-struct TitleOverlay: Identifiable, Hashable, Sendable {
-    enum Position: String, CaseIterable, Identifiable, Sendable {
+struct TitleOverlay: Identifiable, Hashable, Sendable, Codable {
+    enum Position: String, CaseIterable, Identifiable, Sendable, Codable {
         case top, center, bottom, lowerThird
         var id: String { rawValue }
         var title: String {

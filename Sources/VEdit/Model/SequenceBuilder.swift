@@ -11,6 +11,15 @@ struct JoinedSequence {
         let segment: TimelineSegment
     }
 
+    /// Where an overlay's media sits in the composition (each overlay has its own tracks).
+    struct OverlayPlacement {
+        let overlayID: Overlay.ID
+        let videoTrackID: CMPersistentTrackID
+        let audioTrackID: CMPersistentTrackID?
+        /// Its time on the timeline, cut off at the end of the main video.
+        let timeRange: CMTimeRange
+    }
+
     let composition: AVComposition
     /// Renders every frame through `VideoCompositor` (processing, transitions, titles).
     let videoComposition: AVVideoComposition
@@ -25,6 +34,7 @@ struct JoinedSequence {
     /// Composition track holding the music, and the part of the timeline it covers.
     let musicTrackID: CMPersistentTrackID?
     let musicCoverage: CMTimeRange?
+    var overlayPlacements: [OverlayPlacement] = []
 
     func makePlayerItem(audioMix: AVAudioMix?) -> AVPlayerItem {
         let item = AVPlayerItem(asset: composition)
@@ -36,11 +46,12 @@ struct JoinedSequence {
 
     /// The same sequence with new picture settings and titles (no change to timing or tracks).
     func withVideoComposition(for project: ProjectSnapshot) -> JoinedSequence {
-        let updated = SequenceBuilder.makeVideoComposition(placements: placements, project: project,
-                                                           renderSize: renderSize, frameRate: frameRate)
+        let updated = SequenceBuilder.makeVideoComposition(placements: placements, overlays: overlayPlacements,
+                                                           project: project, renderSize: renderSize, frameRate: frameRate)
         return JoinedSequence(composition: composition, videoComposition: updated, renderSize: renderSize,
                               frameRate: frameRate, duration: duration, isPassthroughCompatible: isPassthroughCompatible,
-                              placements: placements, musicTrackID: musicTrackID, musicCoverage: musicCoverage)
+                              placements: placements, musicTrackID: musicTrackID, musicCoverage: musicCoverage,
+                              overlayPlacements: overlayPlacements)
     }
 }
 
@@ -114,10 +125,36 @@ enum SequenceBuilder {
             musicCoverage = CMTimeRange(start: .zero, end: position)
         }
 
+        // Overlays: one video (and audio) track each, cut off where the main video ends.
+        var overlayPlacements: [JoinedSequence.OverlayPlacement] = []
+        for overlay in project.overlays {
+            let start = Timecode.time(seconds: overlay.start)
+            guard start < duration, let sourceVideo = try await overlay.clip.asset.loadTracks(withMediaType: .video).first
+            else { continue }
+            var range = overlay.clip.sourceRange
+            range.duration = min(range.duration, duration - start)
+            guard range.duration > .zero else { continue }
+            func place(_ source: AVAssetTrack, in track: AVMutableCompositionTrack) throws {
+                if start > .zero { track.insertEmptyTimeRange(CMTimeRange(start: .zero, duration: start)) }
+                try track.insertTimeRange(range, of: source, at: start)
+            }
+            let videoTrack = try addTrack(.video)
+            try place(sourceVideo, in: videoTrack)
+            var audioTrackID: CMPersistentTrackID?
+            // Added even when muted, so that turning the sound on only changes the audio mix.
+            if overlay.clip.hasAudio, let sourceAudio = try await overlay.clip.asset.loadTracks(withMediaType: .audio).first {
+                let audioTrack = try addTrack(.audio)
+                try place(sourceAudio, in: audioTrack)
+                audioTrackID = audioTrack.trackID
+            }
+            overlayPlacements.append(.init(overlayID: overlay.id, videoTrackID: videoTrack.trackID, audioTrackID: audioTrackID,
+                                           timeRange: CMTimeRange(start: start, duration: range.duration)))
+        }
+
         let renderSize = format.size.cgSize
         return JoinedSequence(
             composition: composition,
-            videoComposition: makeVideoComposition(placements: placements, project: project,
+            videoComposition: makeVideoComposition(placements: placements, overlays: overlayPlacements, project: project,
                                                    renderSize: renderSize, frameRate: format.frameRate),
             renderSize: renderSize,
             frameRate: format.frameRate,
@@ -125,7 +162,8 @@ enum SequenceBuilder {
             isPassthroughCompatible: isPassthroughCompatible(clips, format: format),
             placements: placements,
             musicTrackID: musicTrackID,
-            musicCoverage: musicCoverage
+            musicCoverage: musicCoverage,
+            overlayPlacements: overlayPlacements
         )
     }
 
@@ -148,8 +186,19 @@ enum SequenceBuilder {
     }
 
     /// One instruction per time slice: a clip alone, or two clips blending in a transition.
-    static func makeVideoComposition(placements: [JoinedSequence.Placement], project: ProjectSnapshot,
-                                     renderSize: CGSize, frameRate: Double) -> AVVideoComposition {
+    static func makeVideoComposition(placements: [JoinedSequence.Placement], overlays: [JoinedSequence.OverlayPlacement] = [],
+                                     project: ProjectSnapshot, renderSize: CGSize, frameRate: Double) -> AVVideoComposition {
+        let overlayLayers: [(range: CMTimeRange, layer: CompositionInstruction.OverlayLayer)] = overlays.compactMap { placement in
+            guard let overlay = project.overlays.first(where: { $0.id == placement.overlayID }) else { return nil }
+            return (placement.timeRange, .init(trackID: placement.videoTrackID, overlay: OverlayRender(
+                sourceTransform: overlay.clip.preferredTransform, video: overlay.clip.video, layout: overlay.layout,
+                start: placement.timeRange.start.seconds, duration: placement.timeRange.duration.seconds)))
+        }
+        /// The overlays visible somewhere in `range`.
+        func overlaysIn(_ range: CMTimeRange) -> [CompositionInstruction.OverlayLayer] {
+            overlayLayers.filter { $0.range.intersection(range).duration > .zero }.map(\.layer)
+        }
+
         func layer(_ placement: JoinedSequence.Placement) -> CompositionInstruction.Layer {
             let segment = placement.segment
             let clip = project.clips.first { $0.id == placement.clipID } ?? segment.clip
@@ -166,7 +215,8 @@ enum SequenceBuilder {
             if soloEnd > soloStart {
                 instructions.append(CompositionInstruction(
                     timeRange: CMTimeRange(start: soloStart, end: soloEnd), layers: [layer(placement)],
-                    transition: nil, titles: project.titles))
+                    transition: nil, overlays: overlaysIn(CMTimeRange(start: soloStart, end: soloEnd)),
+                    titles: project.titles))
             }
             if segment.overlapOut > .zero, index + 1 < placements.count {
                 let next = placements[index + 1]
@@ -175,7 +225,7 @@ enum SequenceBuilder {
                     timeRange: range, layers: [layer(placement), layer(next)],
                     transition: .init(kind: segment.clip.transition?.kind ?? .crossDissolve,
                                       start: range.start.seconds, duration: range.duration.seconds),
-                    titles: project.titles))
+                    overlays: overlaysIn(range), titles: project.titles))
             }
         }
 

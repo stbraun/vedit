@@ -3,11 +3,16 @@ import CoreImage
 import Synchronization
 
 /// One time slice of the joined video: the clips visible in it (one, or two during a
-/// transition) and the titles to draw on top.
+/// transition), then the overlays and titles to draw on top.
 final class CompositionInstruction: NSObject, AVVideoCompositionInstructionProtocol, @unchecked Sendable {
     struct Layer: Sendable {
         let trackID: CMPersistentTrackID
         let clip: ClipRender
+    }
+
+    struct OverlayLayer: Sendable {
+        let trackID: CMPersistentTrackID
+        let overlay: OverlayRender
     }
 
     struct TransitionRender: Sendable {
@@ -24,14 +29,18 @@ final class CompositionInstruction: NSObject, AVVideoCompositionInstructionProto
     /// Draw order: the outgoing clip first.
     let layers: [Layer]
     let transition: TransitionRender?
+    /// Draw order: bottom first.
+    let overlays: [OverlayLayer]
     let titles: [TitleOverlay]
 
-    init(timeRange: CMTimeRange, layers: [Layer], transition: TransitionRender?, titles: [TitleOverlay]) {
+    init(timeRange: CMTimeRange, layers: [Layer], transition: TransitionRender?,
+         overlays: [OverlayLayer] = [], titles: [TitleOverlay]) {
         self.timeRange = timeRange
         self.layers = layers
         self.transition = transition
+        self.overlays = overlays
         self.titles = titles
-        requiredSourceTrackIDs = layers.map { NSNumber(value: $0.trackID) }
+        requiredSourceTrackIDs = (layers.map(\.trackID) + overlays.map(\.trackID)).map { NSNumber(value: $0) }
     }
 }
 
@@ -92,6 +101,14 @@ final class VideoCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
         } else {
             image = pictures.last ?? CIImage(color: .black).cropped(to: CGRect(origin: .zero, size: renderSize))
         }
+        for layer in instruction.overlays {
+            guard let frame = request.sourceFrame(byTrackID: layer.trackID) else { continue }
+            let source = CIImage(cvPixelBuffer: frame, options: [.colorSpace: Self.colorSpace])
+            if let picture = FrameRenderer.processOverlay(source, overlay: layer.overlay, renderSize: renderSize, time: time) {
+                image = picture.composited(over: image)
+            }
+        }
+        image = image.cropped(to: CGRect(origin: .zero, size: renderSize))
         image = FrameRenderer.overlay(instruction.titles, on: image, renderSize: renderSize, time: time) { title in
             cachedTitle(title, renderSize: renderSize)
         }

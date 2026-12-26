@@ -1,10 +1,12 @@
 import AVFoundation
 import Observation
+import UniformTypeIdentifiers
 
 enum ExportPreset: String, CaseIterable, Identifiable {
     case passthrough
     case h264
     case hevc
+    case prores
 
     var id: String { rawValue }
 
@@ -13,7 +15,13 @@ enum ExportPreset: String, CaseIterable, Identifiable {
         case .passthrough: "Original quality (no re-encoding)"
         case .h264: "H.264, highest quality"
         case .hevc: "HEVC (H.265), highest quality"
+        case .prores: "Apple ProRes 422 (large files, for further editing)"
         }
+    }
+
+    /// ProRes only goes into QuickTime movies.
+    func supports(_ container: ExportContainer) -> Bool {
+        self != .prores || container == .mov
     }
 
     var avPreset: String {
@@ -21,8 +29,20 @@ enum ExportPreset: String, CaseIterable, Identifiable {
         case .passthrough: AVAssetExportPresetPassthrough
         case .h264: AVAssetExportPresetHighestQuality
         case .hevc: AVAssetExportPresetHEVCHighestQuality
+        case .prores: AVAssetExportPresetAppleProRes422LPCM
         }
     }
+}
+
+/// The file the export is written to.
+enum ExportContainer: String, CaseIterable, Identifiable {
+    case mov, mp4
+
+    var id: String { rawValue }
+    var title: String { self == .mov ? "QuickTime (.mov)" : "MPEG-4 (.mp4)" }
+    var fileExtension: String { rawValue }
+    var fileType: AVFileType { self == .mov ? .mov : .mp4 }
+    var contentType: UTType { self == .mov ? .quickTimeMovie : .mpeg4Movie }
 }
 
 enum ExportError: LocalizedError {
@@ -30,12 +50,15 @@ enum ExportError: LocalizedError {
     case passthroughNotPossible
     case audioNeedsReencoding
     case videoNeedsReencoding
+    case unsupportedContainer(ExportContainer)
 
     var errorDescription: String? {
         switch self {
         case .cannotCreateSession: "The export could not be started with the chosen format."
         case .passthroughNotPossible:
             "The clips differ from each other or from the chosen output format, so they must be re-encoded."
+        case .unsupportedContainer(let container):
+            "This encoding can't be written to \(container.title). Choose QuickTime (.mov) or another encoding."
         case .videoNeedsReencoding:
             "The picture has been changed (processing, speed, transitions or titles), so the video must be re-encoded."
         case .audioNeedsReencoding:
@@ -64,12 +87,13 @@ final class Exporter {
     }
 
     func start(_ project: ProjectSnapshot, analyses: AudioAnalysisStore, format: OutputFormat,
-               preset: ExportPreset, to url: URL) {
+               preset: ExportPreset, container: ExportContainer = .mov, to url: URL) {
         task?.cancel()
         state = .exporting(progress: 0)
         task = Task {
             do {
-                try await Self.export(project, analyses: analyses, format: format, preset: preset, to: url) { [weak self] progress in
+                try await Self.export(project, analyses: analyses, format: format, preset: preset,
+                                      container: container, to: url) { [weak self] progress in
                     self?.state = .exporting(progress: progress)
                 }
                 state = .finished(url)
@@ -104,9 +128,10 @@ final class Exporter {
     /// it to `url`, replacing any existing file. Waits for loudness analysis if normalization is on.
     static func export(
         _ project: ProjectSnapshot, analyses: AudioAnalysisStore = AudioAnalysisStore(),
-        format: OutputFormat? = nil, preset: ExportPreset, to url: URL,
+        format: OutputFormat? = nil, preset: ExportPreset, container: ExportContainer = .mov, to url: URL,
         progress: @escaping @MainActor (Double) -> Void = { _ in }
     ) async throws {
+        guard preset.supports(container) else { throw ExportError.unsupportedContainer(container) }
         let sequence = try await SequenceBuilder.build(project, format: format)
         if preset == .passthrough {
             guard sequence.isPassthroughCompatible else { throw ExportError.passthroughNotPossible }
@@ -117,6 +142,9 @@ final class Exporter {
             await analyses.waitUntilAnalyzed(AudioMixBuilder.analyzedURLs(project))
             try Task.checkCancellation()
         }
+        guard await AVAssetExportSession.compatibility(ofExportPreset: preset.avPreset, with: sequence.composition,
+                                                       outputFileType: container.fileType)
+        else { throw ExportError.unsupportedContainer(container) }
         guard let session = AVAssetExportSession(asset: sequence.composition, presetName: preset.avPreset) else {
             throw ExportError.cannotCreateSession
         }
@@ -136,7 +164,7 @@ final class Exporter {
             }
         }
         defer { monitor.cancel() }
-        try await session.export(to: url, as: .mov)
+        try await session.export(to: url, as: container.fileType)
         progress(1)
     }
 }
