@@ -212,8 +212,7 @@ struct TimelineView: View {
                             .frame(width: contentWidth, height: overlayRowHeight, alignment: .topLeading)
                             .padding(.bottom, 4)
                     }
-                    clipTrack(pixelsPerSecond: pixelsPerSecond)
-                        .frame(width: contentWidth, height: trackHeight, alignment: .topLeading)
+                    clipTrack(pixelsPerSecond: pixelsPerSecond, contentWidth: contentWidth)
                     if showsVoiceOverRow {
                         voiceOverRow(pixelsPerSecond: pixelsPerSecond)
                             .frame(width: contentWidth, height: titleRowHeight, alignment: .topLeading)
@@ -263,7 +262,7 @@ struct TimelineView: View {
         }
     }
 
-    private func clipTrack(pixelsPerSecond: Double) -> some View {
+    private func clipTrack(pixelsPerSecond: Double, contentWidth: CGFloat) -> some View {
         let segments = project.segments
         let positions = layoutPositions(segments, pixelsPerSecond: pixelsPerSecond)
 
@@ -315,6 +314,9 @@ struct TimelineView: View {
             }
         }
         .animation(.easeOut(duration: 0.15), value: drag?.targetIndex)
+        // Offsets don't widen the stack: without this frame, only the width of the longest clip
+        // would react to clicks and drops.
+        .frame(width: contentWidth, height: trackHeight, alignment: .topLeading)
         .contentShape(Rectangle())
         .gesture(clipGesture(segments: segments, pixelsPerSecond: pixelsPerSecond))
         .overlay(alignment: .topLeading) {
