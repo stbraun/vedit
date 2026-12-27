@@ -105,6 +105,12 @@ There are three ways to start VEdit with files:
   - **Text:** titles and shapes;
   - **Overlays:** pictures and movies placed over the main video;
   - **Subtitles:** subtitles and chapters.
+
+  For an exact setting, click the number next to a slider and type a new one.
+  Return, Tab or a click elsewhere applies it, Esc cancels. The unit can be left
+  out, decimals can use a point or a comma, and a number outside the slider's
+  range is set to the nearest limit. Double-click the number to reset the
+  setting, where it has a default.
 - **Media bin** (View › Show Media Bin, ⌥⌘B): every file in the project, used
   on the timeline or not.
 - **Scopes** (View › Show Scopes, ⌥⌘S): a histogram, waveform or vectorscope of
