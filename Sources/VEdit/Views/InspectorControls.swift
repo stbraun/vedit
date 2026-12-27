@@ -40,9 +40,9 @@ struct InspectorView: View {
     }
 }
 
-/// A labelled slider with a value readout. Double-click the value to reset it.
+/// A labelled slider with its value, which can be typed too (see `NumericValue`).
 /// `onBegin` runs once when a drag starts (to record undo); `onChange` gets the undo name for
-/// discrete changes (reset) and nil during drags.
+/// discrete changes (typed, reset) and nil during drags.
 struct InspectorSlider: View {
     let title: String
     let value: Double
@@ -60,11 +60,9 @@ struct InspectorSlider: View {
                        in: range) { editing in
                     if editing { onBegin(title) }
                 }
-                Text(format(value))
-                    .monospacedDigit()
-                    .frame(width: 66, alignment: .trailing)
-                    .onTapGesture(count: 2) { if let reset { onChange(title, reset) } }
-                    .help(reset == nil ? "" : "Double-click to reset")
+                NumericValue(title: title, value: value, range: range, format: format, reset: reset) {
+                    onChange(title, $0)
+                }
             }
         }
     }

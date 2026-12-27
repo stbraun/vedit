@@ -81,8 +81,8 @@ struct PrivacyBlurSection: View {
                               apply: @escaping (inout PrivacyBlur.Region, Double) -> Void) -> some View {
         InspectorSlider(title: title, value: value, range: range, format: { String(format: "%.0f %%", $0 * 100) },
                         reset: nil, onBegin: { _ in onBegin("Move Blur Region") },
-                        onChange: { _, new in
-                            set(nil) { blur in
+                        onChange: { undoName, new in
+                            set(undoName.map { _ in "Move Blur Region" }) { blur in
                                 guard blur.regions.indices.contains(index) else { return }
                                 apply(&blur.regions[index], new)
                                 var region = blur.regions[index]

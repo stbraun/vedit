@@ -143,6 +143,7 @@ enum HelpTopic: String, CaseIterable, Identifiable, Hashable {
         case .video: [
             HelpSection(nil, [
                 "Select a clip and open the **Video** tab of the inspector (⌥⌘I). Every setting applies to the selected clip only.",
+                "For an exact setting, click the number next to a slider and type a new one: Return, Tab or a click elsewhere applies it, Esc cancels. Double-click the number to reset it. This works in all inspector tabs.",
             ]),
             HelpSection("Speed and transitions", [
                 "**Speed** plays the clip from a quarter of normal speed up to four times as fast; its sound follows.",

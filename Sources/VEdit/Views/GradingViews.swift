@@ -122,13 +122,13 @@ struct ColorWheelControl: View {
                 if editing { onBegin() }
             }
             .controlSize(.mini)
-            Text(String(format: "%+.2f", wheel.master))
-                .font(.caption2).monospacedDigit().foregroundStyle(.secondary)
-                .onTapGesture(count: 2) {
-                    var new = wheel
-                    new.master = 0
-                    onChange("Reset \(title)", new)
-                }
+            NumericValue(title: title, value: wheel.master, range: ColorGrade.Wheel.range,
+                         format: { String(format: "%+.2f", $0) }, reset: 0, width: 52, alignment: .center) { level in
+                var new = wheel
+                new.master = level
+                onChange("\(title) Level", new)
+            }
+            .font(.caption2).foregroundStyle(.secondary)
         }
         .help("\(title): drag in the wheel to shift the colour, the slider to change the level. Double-click to reset.")
     }

@@ -155,7 +155,13 @@ struct VolumeKeyframesSection: View {
                            in: VolumeKeyframe.range) { editing in
                         if editing { onBegin("Volume Keyframe") }
                     }
-                    Text(String(format: "%+.1f dB", keyframe.gainDB)).monospacedDigit().frame(width: 62, alignment: .trailing)
+                    NumericValue(title: "Volume", value: keyframe.gainDB, range: VolumeKeyframe.range,
+                                 format: { String(format: "%+.1f dB", $0) }, reset: 0) { gain in
+                        onChange("Volume Keyframe") { audio in
+                            guard audio.volumeKeyframes?.indices.contains(index) == true else { return }
+                            audio.volumeKeyframes?[index].gainDB = gain
+                        }
+                    }
                     Button {
                         onChange("Remove Volume Keyframe") { $0.removeVolumeKeyframe(at: index) }
                     } label: { Image(systemName: "minus.circle") }

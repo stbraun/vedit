@@ -17,8 +17,9 @@ user-invocable: true
   - file import (`importTypes` per `ImportMode`), drops, and the alert "Something went wrong".
 - Inspectors: `VideoInspector`, `AudioInspector` (with `VoiceOverSections`),
   `TextInspector`, `OverlayInspector`, `SubtitleInspector`, chosen by
-  `EditorProject.inspectorTab`. Sliders use `InspectorSlider` (value label,
-  double-click reset).
+  `EditorProject.inspectorTab`. Sliders use `InspectorSlider`, whose
+  value (`NumericValue`) can be clicked to type a number and double-clicked to
+  reset. `onChange` gets an undo name for typed and reset values: pass it on.
 - `TimelineView` lanes are generic (`LaneItem`, `LaneDrag` with move/start/end
   modes, `laneBlock`, `applyLaneDrag`). Titles, overlays, voice-overs and
   subtitles share them. Chapters are flags on the ruler (`chapterMarker`),

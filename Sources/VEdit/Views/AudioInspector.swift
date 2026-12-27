@@ -89,7 +89,8 @@ struct AudioInspector: View {
                             },
                             reset: 0, onBegin: { project.registerUndo($0) },
                             onChange: { name, value in
-                                let snapped = (value * 10).rounded() / 10
+                                // Drags move in tenths; a typed value (it has an undo name) is exact.
+                                let snapped = name == nil ? (value * 10).rounded() / 10 : value
                                 project.updateClip(clip.id, undoName: name) { $0.audioCutOffset = snapped == 0 ? nil : snapped }
                             })
             Text(effective == 0 && (clip.audioCutOffset ?? 0) != 0
@@ -213,19 +214,9 @@ private struct AudioControls: View {
 
     private func slider(_ title: String, value: Double, range: ClosedRange<Double>, format: String,
                         reset: Double, apply: @escaping (inout AudioSettings, Double) -> Void) -> some View {
-        LabeledContent(title) {
-            HStack {
-                Slider(value: Binding(get: { value }, set: { new in onChange(nil) { apply(&$0, new) } }),
-                       in: range) { editing in
-                    if editing { onBeginEdit(title) }
-                }
-                Text(String(format: format, value))
-                    .monospacedDigit()
-                    .frame(width: 64, alignment: .trailing)
-                    .onTapGesture(count: 2) { onChange(title) { apply(&$0, reset) } }
-                    .help("Double-click to reset")
-            }
-        }
+        InspectorSlider(title: title, value: value, range: range, format: { String(format: format, $0) }, reset: reset,
+                        onBegin: { onBeginEdit($0) },
+                        onChange: { undoName, new in onChange(undoName) { apply(&$0, new) } })
     }
 }
 
