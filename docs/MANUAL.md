@@ -1042,6 +1042,10 @@ length in the timeline header doesn't change.
 - **Recover** restores them;
 - **Discard** throws them away.
 
+If VEdit stopped unexpectedly more than once, it offers the newest changes first,
+then the older ones if you discard those. After you recover one, the others are
+offered at the next start.
+
 ---
 
 # Reference

@@ -57,7 +57,8 @@ user-invocable: true
 - Shuttle: `PlayerController.shuttle(forward:)` / `stopShuttling()` for J/L/K;
   `shuttleRate` shows in the transport bar.
 - `AppDelegate` owns `RecentProjects` (File › Open Recent, own defaults key),
-  `Autosaver` (copy in Application Support/VEdit/Autosave every 20 s while
+  `Autosaver` (copy in Application Support/VEdit/Autosave, in a locked folder
+  per running VEdit, every 20 s while
   unsaved, recovery alert at launch, removed on quit) and `VoiceOverRecorder`
   (in the environment; `VoiceOverRecording` starts and stops it).
 - Files from Finder arrive in `AppDelegate.application(_:open:)`, not

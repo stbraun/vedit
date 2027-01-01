@@ -211,7 +211,7 @@ AVFoundation also checks each combination before the export starts.
 | What | Where | Notes |
 | --- | --- | --- |
 | Project | `.veditproj`, chosen by the user | JSON, format version 1, written atomically |
-| Autosave | `~/Library/Application Support/VEdit/Autosave/` | every 20 s while there are unsaved changes; offered for recovery after a crash |
+| Autosave | `~/Library/Application Support/VEdit/Autosave/` | every 20 s while there are unsaved changes; offered for recovery after a crash. Each running VEdit has its own locked folder |
 | Still pictures | `~/Library/Caches/VEdit/Stills/` | keyed by path, size and modification date |
 | Reversed clips | `~/Library/Caches/VEdit/Reversed/` | keyed the same way |
 | Voice-overs | `~/Movies/VEdit/Voice-overs/` | AAC, 48 kHz, mono; the user's media, not a cache |
@@ -441,6 +441,14 @@ the settings it doesn't know.
 *Consequence:* an older VEdit can't open projects saved by a newer one whose
 format changed. `ProjectFormatTests` fails if the format changes and the version
 doesn't.
+
+**D27. Each running VEdit autosaves into its own locked folder.**
+*Why:* two running copies shared one file. The second took the first one's copy
+for the remains of a crash, and could delete or overwrite it. The system
+releases a file lock when a process ends in any way, so a folder that can be
+locked was really left behind. A stored process ID could be in use again.
+*Consequence:* several crashed sessions can be waiting. They are offered newest
+first.
 
 ### Concurrency and system integration
 
