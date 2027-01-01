@@ -5,8 +5,7 @@ want to change or maintain the code. What the app does for its users is in the
 [user manual](MANUAL.md); building and installing are in the
 [README](../README.md).
 
-State: version 0.5.0 plus the multi-clip inspector and photo length on `main`
-(January 2027).
+State: version 0.6.0 (January 2027).
 
 ## Contents
 
@@ -464,7 +463,7 @@ a title would otherwise start playback or set a mark.
 
 ## 11. Testing
 
-About 275 tests use Swift Testing. They prefer real round trips over mocks:
+About 285 tests use Swift Testing. They prefer real round trips over mocks:
 build a composition, render frames and compare colours; export a file and read
 it back; measure the loudness of an export.
 
