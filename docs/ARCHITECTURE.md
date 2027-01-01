@@ -71,7 +71,7 @@ compiler doesn't enforce them, as they are one module.
 | `Playback/` | The player | `PlayerController` |
 | `Timeline/` | Timeline view, snapping, thumbnails, trim preview | `TimelineView`, `ClipStripView`, `Snapping` |
 | `Views/` | Main window, inspectors, sheets, document prompts | `ContentView`, `VideoInspector`, `ExportSheet`, `ProjectDocument` |
-| `Help/`, `Util/` | Help and About; timecode and version | `HelpContent`, `Timecode` |
+| `Help/`, `Util/` | Help and About; timecode, version, safe file replacement | `HelpContent`, `Timecode`, `PendingFile` |
 
 ```mermaid
 flowchart TD
@@ -202,6 +202,8 @@ AVFoundation also checks each combination before the export starts.
 - **Normalization** makes the export wait for the loudness analysis.
 - **Subtitle and chapter tracks** are added in a second pass. `MovieTextTracks`
   rewrites the file, copying the existing tracks without re-encoding.
+- **Writing** goes to a temporary file on the target's volume (`PendingFile`). It
+  takes the target's place only when the export has succeeded.
 - **Frames and GIFs** use the same video composition, through
   `AVAssetImageGenerator` and ImageIO.
 
@@ -424,6 +426,13 @@ passthrough export.
 **D20. The user must ask for a speech model download.**
 *Why:* VEdit promises not to use the network on its own.
 
+**D25. Exports are written beside the target and swapped in at the end.**
+Files the project uses are refused as a target.
+*Why:* a failed, refused or cancelled export used to delete the file it was
+meant to replace. Overwriting a source would break the promise that media is
+never changed.
+*Consequence:* replacing a file needs disk space for both versions.
+
 ### Concurrency and system integration
 
 **D21. Operation queues for blocking work.**
@@ -476,7 +485,6 @@ The full procedure is in the
 | --- | --- |
 | Not notarized | Gatekeeper warns on first start. Needs a Developer ID. |
 | Newer project files | The version number is checked only if decoding fails. A newer file that still decodes opens without a warning, and saving it drops settings this version doesn't know. |
-| Export replaces the target first | An existing file is deleted before the export runs. If the export then fails or is cancelled, the old file is gone. |
 | Caches are never cleaned up | Reversed clips in particular can take much disk space until the user or macOS deletes them. |
 | Long undo history | Each step holds the whole edit, including measured paths. Very large projects haven't been measured. |
 | Size of `EditorProject` | About 2000 lines. Motion features are already in an extension; other areas could follow. |

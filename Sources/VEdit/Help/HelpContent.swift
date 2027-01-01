@@ -278,7 +278,7 @@ enum HelpTopic: String, CaseIterable, Identifiable, Hashable {
                 "**File › Export Animated GIF…** (⌥⌘E) turns the marked range (or the whole video) into an animated GIF. Choose its width, frame rate and whether it loops.",
             ]),
             HelpSection("While it runs", [
-                "The sheet shows the progress; **Stop Export** cancels it and removes the partial file. When it is done, **Show in Finder** reveals the new movie.",
+                "The sheet shows the progress; **Stop Export** cancels it and removes the partial file. When it is done, **Show in Finder** reveals the new movie. An existing file is replaced only once the export has succeeded, and files used in the project are never overwritten.",
             ]),
         ]
         case .shortcuts: [

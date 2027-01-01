@@ -42,16 +42,20 @@ enum FrameExporter {
     }
 
     /// Writes `image` as PNG, JPEG, HEIC or TIFF, chosen by the file extension (PNG otherwise).
-    nonisolated static func write(_ image: CGImage, to url: URL) throws {
+    /// Refuses to overwrite a file in `media` (the project's sources).
+    nonisolated static func write(_ image: CGImage, to url: URL, protecting media: [URL] = []) throws {
         let type = UTType(filenameExtension: url.pathExtension).flatMap { type in
             imageTypes.first { type.conforms(to: $0) }
         } ?? .png
-        guard let destination = CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil) else {
+        let file = try PendingFile(for: url, protecting: media)
+        defer { file.discard() }
+        guard let destination = CGImageDestinationCreateWithURL(file.url as CFURL, type.identifier as CFString, 1, nil) else {
             throw FrameExportError.cannotWrite("unsupported image type")
         }
         let options: [CFString: Any] = type == .png || type == .tiff ? [:] : [kCGImageDestinationLossyCompressionQuality: 0.92]
         CGImageDestinationAddImage(destination, image, options as CFDictionary)
         guard CGImageDestinationFinalize(destination) else { throw FrameExportError.cannotWrite("encoding failed") }
+        try file.commit()
     }
 }
 
@@ -108,9 +112,8 @@ final class GIFExporter {
                 try await Self.export(project, format: format, options: options, to: url) { progress in
                     self.state = .exporting(progress: progress)
                 }
-                state = Task.isCancelled ? .cancelled : .finished(url)
+                state = .finished(url)
             } catch {
-                try? FileManager.default.removeItem(at: url)
                 state = Task.isCancelled ? .cancelled : .failed(error.localizedDescription)
             }
         }
@@ -132,8 +135,9 @@ final class GIFExporter {
         let times = options.times
         let generator = FrameExporter.makeGenerator(sequence, maximumSize: options.size(for: format.size))
 
-        try? FileManager.default.removeItem(at: url)
-        guard let destination = CGImageDestinationCreateWithURL(url as CFURL, UTType.gif.identifier as CFString,
+        let file = try PendingFile(for: url, protecting: project.mediaURLs)
+        defer { file.discard() }
+        guard let destination = CGImageDestinationCreateWithURL(file.url as CFURL, UTType.gif.identifier as CFString,
                                                                 times.count, nil) else {
             throw FrameExportError.cannotWrite("can't create the GIF")
         }
@@ -159,5 +163,6 @@ final class GIFExporter {
         guard written == times.count, CGImageDestinationFinalize(destination) else {
             throw FrameExportError.cannotWrite("encoding failed")
         }
+        try file.commit()
     }
 }
