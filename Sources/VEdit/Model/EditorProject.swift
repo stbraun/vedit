@@ -1289,20 +1289,64 @@ final class EditorProject {
     /// change; for continuous changes (slider drags) call `registerUndo(_:)` once at the start and
     /// pass `nil`. Trimming and ordering have their own methods.
     func updateClip(_ id: Clip.ID, undoName: String?, _ change: (inout ClipSettings) -> Void) {
-        guard let index = clips.firstIndex(where: { $0.id == id }) else { return }
-        var settings = ClipSettings(clips[index])
-        change(&settings)
-        settings.speed = min(max(settings.speed, Speed.range.lowerBound), Speed.range.upperBound)
-        guard settings != ClipSettings(clips[index]) else { return }
+        updateClips([id], undoName: undoName, change)
+    }
+
+    /// Like `updateClip`, for several clips in one undo step. `change` runs once per clip, on that
+    /// clip's own settings: set only what the user touched, so that the rest stays as it is.
+    func updateClips(_ ids: Set<Clip.ID>, undoName: String?, _ change: (inout ClipSettings) -> Void) {
+        var changed = clips
+        var hasChanges = false, movesTimeline = false
+        for index in clips.indices where ids.contains(clips[index].id) {
+            let before = ClipSettings(clips[index])
+            var settings = before
+            change(&settings)
+            settings.speed = min(max(settings.speed, Speed.range.lowerBound), Speed.range.upperBound)
+            if let freeze = settings.freezeDuration {
+                settings.freezeDuration = min(max(freeze, Clip.freezeRange.lowerBound), Clip.freezeRange.upperBound)
+            }
+            settings.apply(to: &changed[index])
+            let after = ClipSettings(changed[index])
+            guard after != before else { continue }
+            hasChanges = true
+            if after.speed != before.speed || after.transition != before.transition
+                || after.freezeDuration != before.freezeDuration || after.speedRamp != before.speedRamp {
+                movesTimeline = true
+            }
+        }
+        guard hasChanges else { return }
         if let undoName { recordUndo(undoName) }
         let old = segments
-        if let freeze = settings.freezeDuration {
-            settings.freezeDuration = min(max(freeze, Clip.freezeRange.lowerBound), Clip.freezeRange.upperBound)
-        }
-        let movesTimeline = settings.speed != clips[index].speed || settings.transition != clips[index].transition
-            || settings.freezeDuration != clips[index].freezeDuration || settings.speedRamp != clips[index].speedRamp
-        settings.apply(to: &clips[index])
+        clips = changed
         if movesTimeline { remapTitles(from: old) }
+    }
+
+    /// The value all clips in `ids` have in common, or nil when they differ.
+    func commonValue<Value: Equatable>(of ids: Set<Clip.ID>, _ value: (Clip) -> Value) -> Value? {
+        let values = clips.lazy.filter { ids.contains($0.id) }.map(value)
+        guard let first = values.first, values.allSatisfy({ $0 == first }) else { return nil }
+        return first
+    }
+
+    /// The clips in `ids` that can have a transition to a next clip: all but the timeline's last.
+    func clipsWithNext(in ids: Set<Clip.ID>) -> [Clip] {
+        clips.dropLast().filter { ids.contains($0.id) }
+    }
+
+    /// Turns pan and zoom on or off. Clips that already move keep their movement; clips with
+    /// picture keyframes are left out, since the keyframes set their framing.
+    func setPanAndZoom(_ isOn: Bool, for ids: Set<Clip.ID>) {
+        updateClips(ids, undoName: isOn ? "Pan and Zoom" : "No Pan and Zoom") { settings in
+            guard settings.video.animation == nil else { return }
+            settings.video.motion = isOn ? settings.video.motion ?? Motion() : nil
+        }
+    }
+
+    /// Sets the transition to the next clip (nil for a cut). Existing transitions keep their length.
+    func setTransition(_ kind: Transition.Kind?, for ids: Set<Clip.ID>) {
+        updateClips(Set(clipsWithNext(in: ids).map(\.id)), undoName: "Transition") { settings in
+            settings.transition = kind.map { Transition(kind: $0, duration: settings.transition?.duration ?? 1) }
+        }
     }
 
     func updateAudio(of id: Clip.ID, undoName: String?, _ change: (inout AudioSettings) -> Void) {

@@ -1,15 +1,16 @@
 import SwiftUI
 
-/// Speed controls for a clip: a constant speed, or a ramp edited as a graph.
+/// Speed controls for the selected clips (`clip` is the one shown): a constant speed, or a ramp edited as a graph.
 struct SpeedControls: View {
     @Environment(EditorProject.self) private var project
     let clip: Clip
+    let ids: Set<Clip.ID>
 
     var body: some View {
         Picker("Speed", selection: Binding(
             get: { clip.speedRamp == nil ? "constant" : "ramp" },
             set: { mode in
-                project.updateClip(clip.id, undoName: mode == "ramp" ? "Speed Ramp" : "Constant Speed") { settings in
+                change(mode == "ramp" ? "Speed Ramp" : "Constant Speed") { settings in
                     settings.speedRamp = mode == "ramp" ? SpeedRamp(speed: settings.speed) : nil
                 }
             })) {
@@ -20,24 +21,38 @@ struct SpeedControls: View {
         if let ramp = clip.speedRamp {
             SpeedRampEditor(ramp: ramp,
                             onBegin: { project.registerUndo("Speed Ramp") },
-                            onChange: { ramp in project.updateClip(clip.id, undoName: nil) { $0.speedRamp = ramp } })
+                            onChange: { ramp in change(nil) { $0.speedRamp = ramp } })
                 .frame(height: 140)
             Text("Click to add a speed point, drag it, double-click to remove it. Speed changes smoothly between points.")
                 .font(.caption).foregroundStyle(.secondary)
             Menu("Presets") {
                 ForEach(SpeedRamp.Preset.allCases) { preset in
                     Button(preset.title) {
-                        project.updateClip(clip.id, undoName: "Speed Ramp") { $0.speedRamp = SpeedRamp(preset) }
+                        change("Speed Ramp") { $0.speedRamp = SpeedRamp(preset) }
                     }
                 }
             }
         } else {
-            Picker("Speed", selection: Binding(
-                get: { clip.speed },
-                set: { speed in project.updateClip(clip.id, undoName: "Speed") { $0.speed = speed } })) {
-                ForEach(Speed.presets, id: \.self) { Text(Speed.label($0)).tag($0) }
+            // nil ("Mixed") while the selected clips play at different speeds.
+            let common = project.commonValue(of: ids) { $0.speedRamp == nil ? $0.speed : nil } ?? nil
+            Picker("Speed", selection: Binding<Double?>(
+                get: { common },
+                set: { speed in
+                    guard let speed else { return }
+                    change("Speed") {
+                        $0.speedRamp = nil
+                        $0.speed = speed
+                    }
+                })) {
+                if common == nil { Text("Mixed").tag(Double?.none) }
+                ForEach(Speed.presets, id: \.self) { Text(Speed.label($0)).tag(Optional($0)) }
             }
         }
+    }
+
+    /// Freeze frames have no speed.
+    private func change(_ undoName: String?, _ apply: (inout ClipSettings) -> Void) {
+        project.updateClips(ids, undoName: undoName) { if $0.freezeDuration == nil { apply(&$0) } }
     }
 }
 

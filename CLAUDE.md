@@ -21,7 +21,8 @@ Modules (Sources/VEdit/)
     marks, titles, overlays, music, captions (subtitles, chapters), voice-overs
     and ducking, the media bin (`binURLs`, `mediaBin`), multi-selection
     (`selectedClipIDs`; `selectedClipID` is the inspector's clip and always
-    part of it), copy/paste of `ClipSettings`, and project save/open. `AppDelegate` owns it together with
+    part of it; inspector changes go to all selected clips with
+    `updateClips`, each clip's own settings), copy/paste of `ClipSettings`, and project save/open. `AppDelegate` owns it together with
     `PlayerController`, `RecentProjects`, `Autosaver` and `VoiceOverRecorder`.
   - `Clip` (`speedRamp`: `SpeedRamp` maps source ↔ timeline time exactly;
     `SequenceBuilder` inserts a ramp as short scaled pieces; `SourceClock`

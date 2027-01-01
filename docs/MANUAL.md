@@ -202,6 +202,21 @@ that are in use. The bin is saved with the project.
 **Delete** (⌫), **Move Left/Right** (⌥⌘←/→), dragging and pasting settings act
 on all selected clips.
 
+### Changing several clips at once
+
+With several clips selected, a change in the **Video** tab, or to the clip's
+sound in the **Audio** tab, applies to all of them in one undo step. For example,
+select a row of photos and choose a transition or a **Pan & Zoom** preset.
+
+- The inspector shows the values of the clip you clicked last. A menu says
+  **Mixed** when the clips differ.
+- Only the setting you change is applied; the clips' other settings stay.
+- The last clip on the timeline gets no transition, as nothing follows it.
+- If only some of the clips pan and zoom, turn **Pan and zoom** on for all of
+  them first. Those that already move keep their movement.
+- These act only on the clip you clicked last: keyframes, stabilization, blur,
+  playing backwards, split edits and **Detach Audio**.
+
 ### Trimming
 
 - Drag the handle at the start or end of a clip. While you drag, the preview
@@ -276,8 +291,9 @@ speed ramp or on freeze frames, and slide needs a clip on both sides.
 
 ## 8. Picture
 
-Select a clip and open the **Video** tab. Every setting applies to the selected
-clip only.
+Select a clip and open the **Video** tab. With several clips selected, a change
+applies to all of them: see
+[Changing several clips at once](#changing-several-clips-at-once).
 
 ### Speed and transitions
 
@@ -800,13 +816,10 @@ online.
    Fix the order later by dragging clips, or with ⌥⌘← and ⌥⌘→.
 2. Trim boring starts and ends: drag the clip handles, or put the playhead on
    the first good frame and press ⌥I, and on the last one and press ⌥O.
-3. For each photo, open the **Video** tab and pick a **Pan & Zoom** preset so it
-   doesn't sit still.
-4. Select the first clip, choose **Cross Dissolve** under **Transition to
-   next**, and set 0.5–1 s. To give every clip the same transition, do this
-   before changing clips individually: **Copy Clip Settings** (⌥⌘C), select all
-   (⌥⌘A), then **Paste Clip Settings** (⌥⌘V). This pastes all settings,
-   including the transition.
+3. Select the photos (⌘-click), open the **Video** tab, turn on **Pan and zoom**
+   and pick a preset so they don't sit still.
+4. Select all clips (⌥⌘A), choose **Cross Dissolve** under **Transition to
+   next**, and set 0.5–1 s. Every clip gets the transition.
 5. **File › Add Music…** (⇧⌘M). In the Audio tab, turn on **Loop until the video
    ends**, and set a fade out of 2–3 s.
 6. Turn on **Normalize loudness** with target **−14 LUFS** so clips and music
@@ -894,9 +907,9 @@ frame.
 
 1. **File › Open…** and select the photos. Each becomes a 5-second clip; trim
    them longer where the narration needs it.
-2. Select all (⌥⌘A). Give the first photo a **Pan & Zoom** preset with **Ease in
-   and out**, copy its settings (⌥⌘C), and paste them to the others (⌥⌘V). Then
-   vary the direction on a few photos.
+2. Select all (⌥⌘A). In the **Video** tab, turn on **Pan and zoom**, pick a
+   preset with **Ease in and out**, and choose a **Transition to next**. Then
+   select a few photos and vary the direction.
 3. Add music (⇧⌘M) with **Loop until the video ends**.
 4. Put on headphones, move the playhead to the start, and press **⌥R**. Speak
    while it plays, then press **⌥R** again.

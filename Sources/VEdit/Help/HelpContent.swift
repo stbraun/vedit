@@ -95,6 +95,7 @@ enum HelpTopic: String, CaseIterable, Identifiable, Hashable {
             ]),
             HelpSection("Selecting several clips", [
                 "⌘-click clips to add them to the selection or take them out; ⇧-click selects every clip between the selected one and the one you click. **Edit › Select All Clips** (⌥⌘A) selects all. Drag one of the selected clips to move them together; **Move Left**, **Move Right** and **Delete** act on all of them. The inspector shows the clip you clicked last.",
+                "Settings you change in the **Video** tab, and the clip's sound in the **Audio** tab, apply to all selected clips in one step you can undo. So you can select a row of photos and choose a transition or a **Pan & Zoom** preset for all of them. Only the setting you change is applied; the others stay as they are. A menu says **Mixed** when the clips differ. Keyframes, stabilization, blur, playing backwards, split edits and detaching sound act only on the clip you clicked last.",
             ]),
             HelpSection("Media bin", [
                 "**View › Show Media Bin** (⌥⌘B) lists every file in the project, with a thumbnail, even when it is no longer on the timeline. Add files with **File › Import Media to Bin…** (⇧⌘I), the **+** button, or by dropping them on the bin. A check mark shows media that is in use.",
@@ -142,7 +143,7 @@ enum HelpTopic: String, CaseIterable, Identifiable, Hashable {
         ]
         case .video: [
             HelpSection(nil, [
-                "Select a clip and open the **Video** tab of the inspector (⌥⌘I). Every setting applies to the selected clip only.",
+                "Select a clip and open the **Video** tab of the inspector (⌥⌘I). With several clips selected, a change applies to all of them (see **Selecting several clips**).",
                 "For an exact setting, click the number next to a slider and type a new one: Return, Tab or a click elsewhere applies it, Esc cancels. Double-click the number to reset it. This works in all inspector tabs.",
             ]),
             HelpSection("Speed and transitions", [
