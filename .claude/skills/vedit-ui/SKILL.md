@@ -45,6 +45,12 @@ user-invocable: true
   Clips: `selectClip(_:toggling:extending:)` (⌘-click, ⇧-click) fills
   `selectedClipIDs`; setting `selectedClipID` to a clip outside it starts a
   new selection. Dragging a selected clip moves the group (`ClipDrag.group`).
+- Several clips selected: the Video and Audio inspectors show `selectedClip` and
+  change all selected clips with `project.updateClips(ids,…)`. Capture `ids` when
+  the control is drawn (a typed number must reach the clips it was begun for),
+  change only the touched field, and show "Mixed" in pickers (`commonValue`).
+  Settings tied to one clip's media (keyframes, stabilization, blur regions,
+  split edits) use `updateClip`.
 - Media bin: `project.mediaBin` (imported plus used media). Drops from the bin
   or Finder onto the clip track go through `MediaDropDelegate` (insert at the
   nearest boundary, blue line); drops on the bin only import.

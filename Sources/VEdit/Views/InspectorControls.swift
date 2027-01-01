@@ -19,8 +19,11 @@ struct InspectorView: View {
                let clip = project.selectedClip {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Image(systemName: "square.stack")
-                    Text("\(project.selectedClipIDs.count) clips selected. Changes here apply to “\(clip.name)”; "
-                         + "use Copy and Paste Clip Settings (⌥⌘C, ⌥⌘V) for the others.")
+                    Text("\(project.selectedClipIDs.count) clips selected. Changes apply to all of them; the values shown are "
+                         + "those of “\(clip.name)”. "
+                         + (project.inspectorTab == .video
+                            ? "Keyframes, stabilization, blur and playing backwards change only this clip."
+                            : "Volume keyframes, split edit and Detach Audio change only this clip."))
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)

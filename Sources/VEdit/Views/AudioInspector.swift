@@ -44,15 +44,17 @@ struct AudioInspector: View {
         Section {
             if let clip = project.selectedClip {
                 if clip.playsAudio {
+                    // Changes go to every selected clip with sound.
+                    let ids = Set(project.selectedClips.filter(\.playsAudio).map(\.id))
                     AudioControls(
                         settings: clip.audio,
                         maxFade: min(AudioSettings.maxFade, clip.timelineDuration.seconds / 2),
                         onBeginEdit: { project.registerUndo($0) },
-                        onChange: { name, change in project.updateAudio(of: clip.id, undoName: name, change) })
+                        onChange: { name, change in project.updateClips(ids, undoName: name) { change(&$0.audio) } })
                     AudioCleanupControls(
                         settings: clip.audio,
                         onBeginEdit: { project.registerUndo($0) },
-                        onChange: { name, change in project.updateAudio(of: clip.id, undoName: name, change) })
+                        onChange: { name, change in project.updateClips(ids, undoName: name) { change(&$0.audio) } })
                     LabeledContent("Loudness") {
                         Text(loudnessText(url: clip.url, range: clip.sourceRange,
                                           normalizationDB: project.normalizationGainDB(for: clip)))

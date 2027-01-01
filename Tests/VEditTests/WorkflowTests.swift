@@ -163,6 +163,55 @@ struct MultiSelectionTests {
         project.undo()
         #expect(project.clips[1].speed == 1 && project.clips[1].video.fadeIn == 0.5)
     }
+
+    @Test func setsTransitionsAndPanOnSelectedPhotos() async throws {
+        let project = EditorProject()
+        await project.open(urls: Array(repeating: Fixtures.photo, count: 4))
+        let ids = project.clips.map(\.id)
+        project.updateClip(ids[1], undoName: "Change") {
+            $0.video.motion = Motion(.panLeft)
+            $0.video.fadeIn = 0.5
+            $0.transition = Transition(kind: .dipToBlack, duration: 0.4)
+        }
+        // The clip clicked last is the timeline's last one, which can't have a transition.
+        project.selectClip(ids[1])
+        project.selectClip(ids[3], extending: true)
+        let selection = project.selectedClipIDs
+        #expect(project.clipsWithNext(in: selection).map(\.id) == [ids[1], ids[2]])
+        #expect(project.commonValue(of: selection) { $0.video.fadeIn } == nil)
+        #expect(project.commonValue(of: selection) { $0.speed } == 1)
+
+        project.setTransition(.crossDissolve, for: selection)
+        #expect(project.clips.map { $0.transition?.kind } == [nil, .crossDissolve, .crossDissolve, nil])
+        #expect(project.clips[1].transition?.duration == 0.4 && project.clips[2].transition?.duration == 1)
+        #expect(abs(project.totalDuration.seconds - (20 - 1.4)) < 1e-6)
+
+        // Clips that already move keep their movement, and other settings stay.
+        project.setPanAndZoom(true, for: selection)
+        #expect(project.clips.map(\.video.motion) == [nil, Motion(.panLeft), Motion(), Motion()])
+        #expect(project.clips.map(\.video.fadeIn) == [0, 0.5, 0, 0])
+
+        // One undo step for all clips; the selection stays.
+        project.undo()
+        #expect(project.clips.map(\.video.motion) == [nil, Motion(.panLeft), nil, nil])
+        #expect(project.selectedClipIDs == selection)
+        project.undo()
+        #expect(project.clips[1].transition?.kind == .dipToBlack && project.clips[2].transition == nil)
+    }
+
+    @Test func leavesKeyframedAndUnchangedClipsAlone() async throws {
+        let project = await project(clips: 2)
+        let ids = project.clips.map(\.id)
+        project.updateVideo(of: ids[0], undoName: "Keyframe") {
+            $0.animation = PictureAnimation([PictureKeyframe(time: 0, color: ColorAdjustments(), framing: Motion.Framing())])
+        }
+        project.setPanAndZoom(true, for: Set(ids))
+        #expect(project.clips[0].video.motion == nil && project.clips[1].video.motion != nil)
+
+        // Nothing to change: no undo step.
+        project.updateClips(Set(ids), undoName: "Nothing") { $0.speed = 1 }
+        #expect(project.undoActionName == "Pan and Zoom")
+    }
 }
 
 struct ShuttleTests {

@@ -19,7 +19,7 @@ A video editor for macOS that runs entirely on your Mac. It joins movies and sti
   - Trim with handles or to the playhead; ripple, roll, slip and slide tools with a two-up preview.
   - Split at the playhead, duplicate and reorder.
   - Split at scene cuts found in the picture.
-  - Select several clips to move, delete or paste settings to them; copy and paste clip settings.
+  - Select several clips to move or delete them or change their settings together; copy and paste clip settings.
   - J/K/L shuttle playback.
   - Mark in/out and ripple delete across clips.
   - Freeze frames and clips played backwards.

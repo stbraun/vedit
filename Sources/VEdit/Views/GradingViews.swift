@@ -1,9 +1,10 @@
 import SwiftUI
 
-/// Video inspector section: lift/gamma/gain wheels and RGB curves for the selected clip.
+/// Video inspector section: lift/gamma/gain wheels and RGB curves for the selected clips (`clip` is the one shown).
 struct GradingSection: View {
     @Environment(EditorProject.self) private var project
     let clip: Clip
+    let ids: Set<Clip.ID>
     @State private var channel: ColorGrade.Channel = .master
 
     private var grade: ColorGrade { clip.video.grade ?? ColorGrade() }
@@ -43,10 +44,10 @@ struct GradingSection: View {
     }
 
     private func change(_ undoName: String?, _ apply: (inout ColorGrade) -> Void) {
-        project.updateVideo(of: clip.id, undoName: undoName) { video in
-            var grade = video.grade ?? ColorGrade()
+        project.updateClips(ids, undoName: undoName) { settings in
+            var grade = settings.video.grade ?? ColorGrade()
             apply(&grade)
-            video.grade = grade.isNeutral ? nil : grade
+            settings.video.grade = grade.isNeutral ? nil : grade
         }
     }
 }
