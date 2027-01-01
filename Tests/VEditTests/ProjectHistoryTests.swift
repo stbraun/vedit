@@ -77,6 +77,23 @@ struct AutosaverTests {
         #expect(autosaver.pendingRecovery() == nil)
     }
 
+    @Test func aCopyThatCannotBeRecoveredIsKept() async throws {
+        let directory = directory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let project = EditorProject()
+        let autosaver = Autosaver(project: project, directory: directory)
+        let data = Data(#"{"format": "VEdit project", "version": 99}"#.utf8)
+        try data.write(to: autosaver.copyURL)
+
+        let recovery = try #require(autosaver.pendingRecovery())
+        #expect(await project.recoverProject(from: recovery.copyURL, originalURL: nil) == false)
+        let kept = try #require(autosaver.setAside())
+        autosaver.tick()
+        #expect(autosaver.pendingRecovery() == nil, "it isn't offered again")
+        #expect(try Data(contentsOf: kept) == data)
+    }
+
     @Test func keepsTheProjectFileAndCleansUpAfterSaving() async throws {
         let directory = directory()
         defer { try? FileManager.default.removeItem(at: directory) }

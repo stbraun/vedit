@@ -146,6 +146,8 @@ Each media reference stores an absolute path and a path relative to the project 
 
 LUTs are embedded, so a project doesn't depend on the .cube file.
 
+The format version goes up when a release stores something new. VEdit opens older projects, but refuses one saved in a newer format, because saving it would lose the settings it doesn't know.
+
 ## Development
 
 ```sh

@@ -431,8 +431,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         alert.addButton(withTitle: "Discard")
         if alert.runModal() == .alertFirstButtonReturn {
             Task {
-                await project.recoverProject(from: recovery.copyURL, originalURL: recovery.originalURL)
-                autosaver.tick()
+                if await project.recoverProject(from: recovery.copyURL, originalURL: recovery.originalURL) {
+                    autosaver.tick()
+                } else if let kept = autosaver.setAside() {
+                    // The next autosave would remove the copy.
+                    project.errorMessage = [project.errorMessage, "The autosaved copy was kept: \(kept.path)"]
+                        .compactMap { $0 }.joined(separator: "\n\n")
+                }
             }
         } else {
             autosaver.discard()

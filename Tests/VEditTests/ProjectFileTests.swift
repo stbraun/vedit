@@ -187,6 +187,28 @@ struct ProjectFileTests {
         #expect(project.errorMessage?.contains("newer version") == true)
     }
 
+    /// A newer file may look complete to this version; saving it would drop what it doesn't know.
+    @Test func newerFormatIsRefusedEvenIfItCouldBeRead() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("newer.veditproj")
+        let project = EditorProject()
+        await project.open(urls: [Fixtures.sample, Fixtures.sampleB])
+        try project.save(to: url)
+        var json = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        json["version"] = ProjectFile.currentVersion + 1
+        json["somethingNew"] = ["a": 1]
+        let data = try JSONSerialization.data(withJSONObject: json)
+        try data.write(to: url)
+
+        let other = EditorProject()
+        await other.open(urls: [Fixtures.sample])
+        await other.openProject(at: url)
+        #expect(other.errorMessage?.contains("newer version") == true)
+        #expect(other.clips.count == 1 && other.projectURL == nil, "the open project stays")
+        #expect(try Data(contentsOf: url) == data)
+    }
+
     // MARK: Unsaved changes
 
     @Test func unsavedChangesFollowEditsUndoAndSaving() async throws {

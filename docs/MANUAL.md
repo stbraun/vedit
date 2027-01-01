@@ -768,6 +768,8 @@ with the project.
   moved or copied to another Mac. A file that can't be found is also looked for
   next to the project. Media that stays missing is left out and listed in a
   message.
+- **Newer projects:** VEdit opens projects from older versions, but not those in
+  a newer format. Update VEdit to open them.
 - **Autosave and recovery:** while there are unsaved changes, VEdit keeps a
   copy every 20 seconds. If VEdit stops unexpectedly, it offers to recover the
   changes on the next start.

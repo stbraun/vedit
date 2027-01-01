@@ -94,7 +94,8 @@ user-invocable: true
   - `videoKey`: swaps the video composition.
 - Count it in `hasVideoChanges`/`hasAudioChanges` (passthrough export) and in
   the undo snapshot.
-- Store it in `ProjectFile` (keep format version 1 compatible: decode with a
+- Store it in `ProjectFile` and raise `currentVersion` once per release, with its
+  fingerprint in `ProjectFormatTests` (older files must still open: decode with a
   default if missing).
 - Render it in `FrameRenderer` or mix it in `AudioMixBuilder`.
 - Add an inspector control (`InspectorSlider` and friends), help text, and a test

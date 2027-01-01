@@ -257,6 +257,7 @@ enum HelpTopic: String, CaseIterable, Identifiable, Hashable {
             ]),
             HelpSection("Autosave", [
                 "While a project has unsaved changes, VEdit keeps a copy of them every 20 seconds. If VEdit stops unexpectedly, it offers to recover the changes the next time it starts. The copy is deleted when you save, discard the changes or quit normally.",
+                "VEdit opens projects from older versions, but not those saved in a newer format: update VEdit to open them.",
             ]),
             HelpSection("Missing media", [
                 "When a file can't be found, VEdit looks next to the project file. Clips that are still missing are left out and listed in a message.",

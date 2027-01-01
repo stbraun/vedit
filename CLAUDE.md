@@ -93,6 +93,9 @@ Conventions
   GCD before). Use an `OperationQueue` or async APIs for long work.
 - Exports write through `PendingFile` (temporary file, swapped in on success,
   refuses the project's own media). Never write to or delete the target directly.
+- Any change to what `ProjectFile` stores (also an optional field or enum case)
+  raises `ProjectFile.currentVersion`, once per release; `ProjectFormatTests`
+  holds the format's fingerprint.
 - Markers and the trim tool are editor-only: undo snapshot and `ProjectFile`,
   but no rebuild key and no effect on export.
 - Times: timeline durations use a 600000 timescale (`Timecode.time`). Never a

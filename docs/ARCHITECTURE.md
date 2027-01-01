@@ -232,6 +232,8 @@ when needed.
 - LUTs are stored inside the project.
 - Fields added after the first version are optional, so older projects still
   open.
+- The format version is checked before anything else. A project in a newer format
+  is refused.
 
 ## 8. Concurrency
 
@@ -433,6 +435,14 @@ meant to replace. Overwriting a source would break the promise that media is
 never changed.
 *Consequence:* replacing a file needs disk space for both versions.
 
+**D26. Every change to the project format raises its version.**
+This includes optional fields that an older version could ignore.
+*Why:* an older VEdit would open such a file, and saving it would silently drop
+the settings it doesn't know.
+*Consequence:* an older VEdit can't open projects saved by a newer one whose
+format changed. `ProjectFormatTests` fails if the format changes and the version
+doesn't.
+
 ### Concurrency and system integration
 
 **D21. Operation queues for blocking work.**
@@ -484,7 +494,7 @@ The full procedure is in the
 | Topic | Effect |
 | --- | --- |
 | Not notarized | Gatekeeper warns on first start. Needs a Developer ID. |
-| Newer project files | The version number is checked only if decoding fails. A newer file that still decodes opens without a warning, and saving it drops settings this version doesn't know. |
+| Newer project files in VEdit 0.5.0 and older | These versions check the version number only if decoding fails. They can open a newer file without a warning and drop unknown settings on saving. Later versions refuse it. |
 | Caches are never cleaned up | Reversed clips in particular can take much disk space until the user or macOS deletes them. |
 | Long undo history | Each step holds the whole edit, including measured paths. Very large projects haven't been measured. |
 | Size of `EditorProject` | About 2000 lines. Motion features are already in an extension; other areas could follow. |
@@ -498,7 +508,8 @@ The full procedure is in the
 2. Add it to the right rebuild key. `VideoSettings` and `AudioSettings` are
    already part of theirs.
 3. For new project state, extend `Snapshot`, `ProjectSnapshot` and
-   `ProjectFile`.
+   `ProjectFile`. Raise `ProjectFile.currentVersion` for any stored change, once
+   per release, and update `ProjectFormatTests`.
 4. If it changes the result, count it in `hasVideoChanges` or `hasAudioChanges`.
    Otherwise a passthrough export would ignore it.
 5. Render it in `FrameRenderer` or mix it in `AudioMixBuilder`.

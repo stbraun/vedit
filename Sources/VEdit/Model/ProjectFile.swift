@@ -8,6 +8,9 @@ struct ProjectFile: Codable {
     static let fileExtension = "veditproj"
     static let contentType: UTType = UTType("local.vedit.project")
         ?? UTType(filenameExtension: fileExtension, conformingTo: .json) ?? .json
+    /// Raise it with every change to what is stored, also for a new optional field or enum case: a
+    /// VEdit that doesn't know a setting would drop it on saving, so it must refuse the file.
+    /// `ProjectFormatTests` fails when the format changes without it. Older files must still open.
     static let currentVersion = 1
 
     var format = "VEdit project"
@@ -28,6 +31,17 @@ struct ProjectFile: Codable {
     var markers: [Marker]?
     /// Media bin files not used in the project (added in 0.3).
     var bin: [MediaReference]?
+
+    /// Reads a project, refusing one in a newer format even if it could be decoded.
+    static func decode(_ data: Data) throws -> ProjectFile {
+        struct Header: Decodable { let format: String; let version: Int }
+        guard let header = try? JSONDecoder().decode(Header.self, from: data), header.format == "VEdit project" else {
+            throw ProjectFileError.notAProject
+        }
+        guard header.version <= currentVersion else { throw ProjectFileError.newerVersion(header.version) }
+        guard let file = try? JSONDecoder().decode(ProjectFile.self, from: data) else { throw ProjectFileError.notAProject }
+        return file
+    }
 
     static func isProjectFile(_ url: URL) -> Bool {
         url.pathExtension.lowercased() == fileExtension
