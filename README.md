@@ -74,7 +74,7 @@ A video editor for macOS that runs entirely on your Mac. It joins movies and sti
   - Subtitle track and chapters, with every encoding.
   - The current frame as PNG, JPEG, HEIC or TIFF; a range as an animated GIF.
 
-Built-in help: **Help › VEdit Help** (⌘?). The [user manual](docs/MANUAL.md) explains every feature and walks through common tasks step by step.
+Built-in help: **Help › VEdit Help** (⌘?). The [user manual](docs/MANUAL.md) explains every feature and walks through common tasks step by step. For developers, [Architecture and Design](docs/ARCHITECTURE.md) describes the structure, the external interfaces and the reasons behind the design.
 
 ## Requirements
 
