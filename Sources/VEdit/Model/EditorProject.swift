@@ -727,8 +727,9 @@ final class EditorProject {
     }
 
     /// Restores an autosaved copy (after a crash). It belongs to `originalURL` (nil for an
-    /// untitled project) and counts as unsaved.
-    func recoverProject(from url: URL, originalURL: URL?) async {
+    /// untitled project) and counts as unsaved. Returns false when the copy couldn't be read.
+    @discardableResult
+    func recoverProject(from url: URL, originalURL: URL?) async -> Bool {
         await loadProject(at: url, mediaDirectory: originalURL?.deletingLastPathComponent(), projectURL: originalURL,
                           isRecovery: true)
     }
@@ -743,17 +744,7 @@ final class EditorProject {
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let file: ProjectFile
         do {
-            let data = try Data(contentsOf: url)
-            guard let decoded = try? JSONDecoder().decode(ProjectFile.self, from: data) else {
-                // Tell a newer format apart from a damaged or foreign file.
-                struct Header: Decodable { let format: String; let version: Int }
-                if let header = try? JSONDecoder().decode(Header.self, from: data), header.format == "VEdit project",
-                   header.version > ProjectFile.currentVersion {
-                    throw ProjectFileError.newerVersion(header.version)
-                }
-                throw ProjectFileError.notAProject
-            }
-            file = decoded
+            file = try ProjectFile.decode(Data(contentsOf: url))
         } catch {
             errorMessage = "“\(url.lastPathComponent)”: \(error.localizedDescription)"
             return false

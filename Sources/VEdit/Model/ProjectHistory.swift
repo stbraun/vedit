@@ -122,6 +122,17 @@ final class Autosaver {
         }
     }
 
+    /// Moves a copy that couldn't be recovered out of the way of the next autosave, and returns
+    /// where it is now: another version of VEdit may still open it.
+    func setAside() -> URL? {
+        let stamp = Date().formatted(.iso8601.year().month().day().dateSeparator(.dash)
+            .time(includingFractionalSeconds: false).timeSeparator(.omitted))
+        let kept = directory.appendingPathComponent("Not recovered \(stamp).veditproj")
+        guard (try? FileManager.default.moveItem(at: copyURL, to: kept)) != nil else { return nil }
+        discard()
+        return kept
+    }
+
     /// Removes the copy (changes saved, discarded, or recovered and now autosaved afresh).
     func discard() {
         try? FileManager.default.removeItem(at: copyURL)
