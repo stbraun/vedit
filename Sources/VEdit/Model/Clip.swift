@@ -61,6 +61,8 @@ struct Clip: Identifiable {
     var audioCutOffset: Double?
 
     static let freezeRange: ClosedRange<Double> = 0.2...60
+    /// Seconds a photo can be given on the timeline (see `EditorProject.setPhotoLength`).
+    static let photoLengthRange: ClosedRange<Double> = 0.2...StillImage.movieDuration.seconds
 
     var name: String { url.lastPathComponent }
     /// The media played: the reversed copy or the source.
@@ -69,6 +71,8 @@ struct Clip: Identifiable {
     var isFreezeFrame: Bool { freezeDuration != nil }
     /// A still image or a freeze frame: one picture for the whole clip.
     var showsSinglePicture: Bool { isStill || isFreezeFrame }
+    /// A still image whose length is set by trimming (not one held as a freeze frame).
+    var isPhoto: Bool { isStill && !isFreezeFrame }
     /// Whether the clip's sound is played (reversed clips and freeze frames are silent).
     var playsAudio: Bool { hasAudio && !isReversed && !isFreezeFrame }
     /// Duration of the used part of the source.

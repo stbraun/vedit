@@ -178,7 +178,8 @@ menu of what you can do with it.
 | Insert a clip between two others | Drag it from the media bin or Finder onto the clips. A blue line shows where it goes. |
 | Collect files without using them yet | **File › Import Media to Bin…** (⇧⌘I), or drop them on the media bin. |
 
-A picture becomes a 5-second clip. Trim it to make it longer or shorter.
+A picture becomes a 5-second clip. Trim it to make it longer or shorter, or set
+its **Photo length** in the **Video** tab.
 
 **Media bin.** Right-click a file in the bin to:
 
@@ -212,6 +213,9 @@ select a row of photos and choose a transition or a **Pan & Zoom** preset.
   **Mixed** when the clips differ.
 - Only the setting you change is applied; the clips' other settings stay.
 - The last clip on the timeline gets no transition, as nothing follows it.
+- **Photo length** sets how long each selected photo is shown; movies in the
+  selection stay as they are. Drag for up to 20 seconds, or type up to 600. If
+  the photos differ, **Use … for All** gives them the length shown.
 - If only some of the clips pan and zoom, turn **Pan and zoom** on for all of
   them first. Those that already move keep their movement.
 - These act only on the clip you clicked last: keyframes, stabilization, blur,
@@ -905,8 +909,9 @@ frame.
 
 ### 19.8 Narrated slideshow from photos
 
-1. **File › Open…** and select the photos. Each becomes a 5-second clip; trim
-   them longer where the narration needs it.
+1. **File › Open…** and select the photos. Each becomes a 5-second clip. To
+   change that, select all (⌥⌘A) and set **Photo length** in the **Video** tab;
+   trim single photos longer where the narration needs it.
 2. Select all (⌥⌘A). In the **Video** tab, turn on **Pan and zoom**, pick a
    preset with **Ease in and out**, and choose a **Transition to next**. Then
    select a few photos and vary the direction.

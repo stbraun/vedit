@@ -659,6 +659,24 @@ final class EditorProject {
         trim(id, to: clip.defaultRange)
     }
 
+    /// Shows each photo in `ids` for `seconds` on the timeline (to the nearest frame), in one undo
+    /// step. Movies and freeze frames are left alone. The photo's used part keeps its start, unless
+    /// its movie is too short for that.
+    func setPhotoLength(_ seconds: Double, for ids: Set<Clip.ID>) {
+        let length = min(max(seconds, Clip.photoLengthRange.lowerBound), Clip.photoLengthRange.upperBound)
+        var changed = clips
+        for index in clips.indices where ids.contains(clips[index].id) && clips[index].isPhoto {
+            let clip = clips[index]
+            let used = min(max(clip.snappedToFrame(Timecode.time(seconds: length * clip.rate)), clip.frameDuration), clip.duration)
+            changed[index].sourceRange = CMTimeRange(start: min(clip.sourceRange.start, clip.duration - used), duration: used)
+        }
+        guard changed.map(\.sourceRange) != clips.map(\.sourceRange) else { return }
+        recordUndo("Photo Length")
+        let old = segments
+        clips = changed
+        remapTitles(from: old)
+    }
+
     // MARK: Project file
 
     /// The project as saved; media paths are also stored relative to `directory`.
