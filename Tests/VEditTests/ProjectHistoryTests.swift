@@ -50,33 +50,88 @@ struct AutosaverTests {
         FileManager.default.temporaryDirectory.appendingPathComponent("VEditAutosave-\(UUID().uuidString)", isDirectory: true)
     }
 
+    private func changedProject() async -> EditorProject {
+        let project = EditorProject()
+        await project.open(urls: [Fixtures.sample])
+        _ = project.freezeFrame(at: Timecode.time(seconds: 3))
+        return project
+    }
+
+    /// Autosaves `project` in a session that then ends without cleaning up, as in a crash: the
+    /// lock goes, the copy stays.
+    private func crash(_ project: EditorProject, in directory: URL) {
+        Autosaver(project: project, directory: directory).tick()
+    }
+
     @Test func writesWhileUnsavedAndRecovers() async throws {
         let directory = directory()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let project = EditorProject()
-        let autosaver = Autosaver(project: project, directory: directory)
+        let next = EditorProject()
+        let autosaver = Autosaver(project: next, directory: directory)
+        crash(EditorProject(), in: directory)
+        #expect(autosaver.pendingRecoveries().isEmpty, "nothing to save in an empty project")
 
-        autosaver.tick()
-        #expect(autosaver.pendingRecovery() == nil, "nothing to save in an empty project")
-
-        await project.open(urls: [Fixtures.sample])
-        _ = project.freezeFrame(at: Timecode.time(seconds: 3))
+        let project = await changedProject()
         #expect(project.hasUnsavedChanges)
-        autosaver.tick()
-        let recovery = try #require(autosaver.pendingRecovery())
+        crash(project, in: directory)
+        let recovery = try #require(autosaver.pendingRecoveries().first)
         #expect(recovery.originalURL == nil)
 
-        let restored = EditorProject()
-        await restored.recoverProject(from: recovery.copyURL, originalURL: recovery.originalURL)
-        #expect(restored.clips.count == project.clips.count)
-        #expect(restored.clips.contains { $0.isFreezeFrame })
-        #expect(restored.hasUnsavedChanges, "a recovered project still needs saving")
-        #expect(restored.projectURL == nil)
+        #expect(await next.recoverProject(from: recovery.copyURL, originalURL: recovery.originalURL))
+        #expect(next.clips.count == project.clips.count)
+        #expect(next.clips.contains { $0.isFreezeFrame })
+        #expect(next.hasUnsavedChanges, "a recovered project still needs saving")
+        #expect(next.projectURL == nil)
 
+        // The old copy goes once this session has its own.
+        autosaver.takeOver(recovery)
+        #expect(!FileManager.default.fileExists(atPath: recovery.copyURL.path))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).count == 1)
         autosaver.discard()
-        #expect(autosaver.pendingRecovery() == nil)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
     }
 
+    /// Two copies of VEdit running at once.
+    @Test func sessionsLeaveEachOtherAlone() async throws {
+        let directory = directory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let first = await changedProject(), second = await changedProject()
+        var running: Autosaver? = Autosaver(project: first, directory: directory)
+        running?.tick()
+
+        let other = Autosaver(project: second, directory: directory)
+        #expect(other.pendingRecoveries().isEmpty, "the first session hasn't crashed")
+        other.tick()
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).count == 2)
+        other.discard()
+
+        // The first one's copy survived, and is offered once that session is gone.
+        running = nil
+        var offered = other.pendingRecoveries()
+        #expect(offered.count == 1)
+        // While one VEdit offers it, a third one doesn't.
+        let third = Autosaver(project: EditorProject(), directory: directory)
+        #expect(third.pendingRecoveries().isEmpty)
+        offered = []
+        #expect(third.pendingRecoveries().count == 1)
+    }
+
+    @Test func severalCrashesAreOfferedNewestFirst() async throws {
+        let directory = directory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let project = await changedProject()
+        crash(project, in: directory)
+        try await Task.sleep(for: .milliseconds(20))
+        crash(project, in: directory)
+        let autosaver = Autosaver(project: EditorProject(), directory: directory)
+        let recoveries = autosaver.pendingRecoveries()
+        try #require(recoveries.count == 2)
+        #expect(recoveries[0].date > recoveries[1].date)
+        autosaver.discard(recoveries[0])
+        #expect(FileManager.default.fileExists(atPath: recoveries[1].copyURL.path))
+    }
+
+    /// The single copy written by VEdit 0.6.0 and older, here one that can't be read.
     @Test func aCopyThatCannotBeRecoveredIsKept() async throws {
         let directory = directory()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -84,39 +139,44 @@ struct AutosaverTests {
         let project = EditorProject()
         let autosaver = Autosaver(project: project, directory: directory)
         let data = Data(#"{"format": "VEdit project", "version": 99}"#.utf8)
-        try data.write(to: autosaver.copyURL)
+        try data.write(to: directory.appendingPathComponent("Autosave.veditproj"))
+        // Discarding it must not touch the other sessions in the same folder.
+        crash(await changedProject(), in: directory)
 
-        let recovery = try #require(autosaver.pendingRecovery())
+        let recovery = try #require(autosaver.pendingRecoveries().first { $0.copyURL.lastPathComponent == "Autosave.veditproj"
+            && $0.copyURL.deletingLastPathComponent().path == directory.path })
         #expect(await project.recoverProject(from: recovery.copyURL, originalURL: nil) == false)
-        let kept = try #require(autosaver.setAside())
+        let kept = try #require(autosaver.setAside(recovery))
         autosaver.tick()
-        #expect(autosaver.pendingRecovery() == nil, "it isn't offered again")
         #expect(try Data(contentsOf: kept) == data)
+        #expect(autosaver.pendingRecoveries().count == 1, "only the other session's copy is offered")
     }
 
     @Test func keepsTheProjectFileAndCleansUpAfterSaving() async throws {
         let directory = directory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let projectURL = directory.appendingPathComponent("Edit.veditproj")
+        let autosaves = directory.appendingPathComponent("Autosave")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 
         let project = EditorProject()
-        let autosaver = Autosaver(project: project, directory: directory.appendingPathComponent("Autosave"))
         await project.open(urls: [Fixtures.sample])
         try project.save(to: projectURL)
         _ = project.freezeFrame(at: Timecode.time(seconds: 2))
-        autosaver.tick()
-        let recovery = try #require(autosaver.pendingRecovery())
+        crash(project, in: autosaves)
+        let restored = EditorProject()
+        let autosaver = Autosaver(project: restored, directory: autosaves)
+        let recovery = try #require(autosaver.pendingRecoveries().first)
         #expect(recovery.originalURL?.standardizedFileURL == projectURL.standardizedFileURL)
 
-        let restored = EditorProject()
         await restored.recoverProject(from: recovery.copyURL, originalURL: recovery.originalURL)
         #expect(restored.projectURL?.standardizedFileURL == projectURL.standardizedFileURL)
         #expect(restored.clips.count == project.clips.count)
         #expect(restored.hasUnsavedChanges)
 
-        try project.save(to: projectURL)
+        autosaver.takeOver(recovery)
+        try restored.save(to: projectURL)
         autosaver.tick()
-        #expect(autosaver.pendingRecovery() == nil, "saving removes the copy")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: autosaves.path).isEmpty, "saving removes the copy")
     }
 }

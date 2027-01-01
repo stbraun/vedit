@@ -409,8 +409,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // `swift run VEdit a.mov b.mov` opens the files, joined in that order.
         let urls = Self.fileArguments(Array(CommandLine.arguments.dropFirst()))
-        if urls.isEmpty, let recovery = autosaver.pendingRecovery() {
-            offerRecovery(recovery)
+        if urls.isEmpty {
+            // Newest first, until one is recovered; the others are offered at the next launch.
+            for recovery in autosaver.pendingRecoveries() where offerRecovery(recovery) { break }
         } else if let projectFile = urls.first(where: ProjectFile.isProjectFile) {
             Task { await project.openProject(at: projectFile) }
         } else if !urls.isEmpty {
@@ -419,9 +420,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         autosaver.start()
     }
 
-    /// A copy left by autosave means the last session ended without saving or discarding its
-    /// changes (a crash, say): offer to bring them back.
-    private func offerRecovery(_ recovery: Autosaver.Recovery) {
+    /// A copy left by autosave means a session ended without saving or discarding its changes (a
+    /// crash, say): offer to bring them back. Returns whether the user wants to.
+    private func offerRecovery(_ recovery: Autosaver.Recovery) -> Bool {
         let alert = NSAlert()
         alert.messageText = "Recover unsaved changes?"
         let name = recovery.originalURL?.deletingPathExtension().lastPathComponent ?? "an untitled project"
@@ -429,19 +430,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         alert.informativeText = "VEdit didn't quit normally. Changes to \(name) were autosaved on \(date)."
         alert.addButton(withTitle: "Recover")
         alert.addButton(withTitle: "Discard")
-        if alert.runModal() == .alertFirstButtonReturn {
-            Task {
-                if await project.recoverProject(from: recovery.copyURL, originalURL: recovery.originalURL) {
-                    autosaver.tick()
-                } else if let kept = autosaver.setAside() {
-                    // The next autosave would remove the copy.
-                    project.errorMessage = [project.errorMessage, "The autosaved copy was kept: \(kept.path)"]
-                        .compactMap { $0 }.joined(separator: "\n\n")
-                }
-            }
-        } else {
-            autosaver.discard()
+        guard alert.runModal() == .alertFirstButtonReturn else {
+            autosaver.discard(recovery)
+            return false
         }
+        Task {
+            if await project.recoverProject(from: recovery.copyURL, originalURL: recovery.originalURL) {
+                autosaver.takeOver(recovery)
+            } else if let kept = autosaver.setAside(recovery) {
+                project.errorMessage = [project.errorMessage, "The autosaved copy was kept: \(kept.path)"]
+                    .compactMap { $0 }.joined(separator: "\n\n")
+            }
+        }
+        return true
     }
 
     static let treatArgumentsAsOpenKey = "NSTreatUnknownArgumentsAsOpen"
