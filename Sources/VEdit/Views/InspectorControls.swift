@@ -52,6 +52,10 @@ struct InspectorSlider: View {
     let range: ClosedRange<Double>
     var format: (Double) -> String = { String(format: "%.2f", $0) }
     var reset: Double?
+    /// The values that can be typed, when they go beyond the slider's.
+    var typedRange: ClosedRange<Double>?
+    /// Runs when a drag ends.
+    var onEnd: (() -> Void)?
     let onBegin: (String) -> Void
     let onChange: (String?, Double) -> Void
 
@@ -61,9 +65,9 @@ struct InspectorSlider: View {
                 Slider(value: Binding(get: { min(max(value, range.lowerBound), range.upperBound) },
                                       set: { onChange(nil, $0) }),
                        in: range) { editing in
-                    if editing { onBegin(title) }
+                    if editing { onBegin(title) } else { onEnd?() }
                 }
-                NumericValue(title: title, value: value, range: range, format: format, reset: reset) {
+                NumericValue(title: title, value: value, range: typedRange ?? range, format: format, reset: reset) {
                     onChange(title, $0)
                 }
             }

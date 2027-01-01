@@ -75,6 +75,10 @@ struct VideoInspector: View {
                     }
                 }
             }
+            let photos = project.selectedClips.filter(\.isPhoto)
+            if let shown = photos.first(where: { $0.id == clip.id }) ?? photos.first {
+                PhotoLengthControl(photos: photos, length: shown.timelineDuration.seconds)
+            }
             LabeledContent("Length on timeline") {
                 Text(Timecode.string(for: clip.timelineDuration, fps: project.outputFormat.frameRate)).monospacedDigit()
             }
@@ -354,6 +358,46 @@ struct VideoInspector: View {
             update(clip, "Load LUT") { $0.lut = cube }
         } catch {
             project.errorMessage = "“\(url.lastPathComponent)”: \(error.localizedDescription)"
+        }
+    }
+}
+
+/// How long the selected photos are shown. A drag is applied when it ends: on the way, very short
+/// lengths would squeeze the titles and voice-overs over the photos for good.
+private struct PhotoLengthControl: View {
+    @Environment(EditorProject.self) private var project
+    let photos: [Clip]
+    /// Length of the photo whose value is shown, in seconds.
+    let length: Double
+    @State private var isDragging = false
+    @State private var dragged: Double?
+
+    var body: some View {
+        let ids = Set(photos.map(\.id))
+        InspectorSlider(title: "Photo length", value: dragged ?? length, range: Clip.photoLengthRange.lowerBound...20,
+                        format: { String(format: "%.1f s", $0) }, reset: StillImage.defaultDuration.seconds,
+                        typedRange: Clip.photoLengthRange,
+                        onEnd: {
+                            if let dragged { project.setPhotoLength(dragged, for: ids) }
+                            dragged = nil
+                            isDragging = false
+                        },
+                        onBegin: { _ in isDragging = true },
+                        onChange: { name, new in
+                            // Drags move in tenths; a typed value (it has an undo name) is exact.
+                            let value = name == nil ? (new * 10).rounded() / 10 : new
+                            if name == nil, isDragging {
+                                dragged = value
+                            } else {
+                                project.setPhotoLength(value, for: ids)
+                            }
+                        })
+        if photos.contains(where: { abs($0.timelineDuration.seconds - length) > 0.01 }) {
+            LabeledContent {
+                Button(String(format: "Use %.1f s for All", length)) { project.setPhotoLength(length, for: ids) }
+            } label: {
+                Text("The selected photos have different lengths.").font(.caption).foregroundStyle(.secondary)
+            }
         }
     }
 }

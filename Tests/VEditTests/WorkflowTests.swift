@@ -199,6 +199,36 @@ struct MultiSelectionTests {
         #expect(project.clips[1].transition?.kind == .dipToBlack && project.clips[2].transition == nil)
     }
 
+    @Test func setsTheLengthOfSelectedPhotos() async throws {
+        let project = EditorProject()
+        await project.open(urls: [Fixtures.photo, Fixtures.sampleB, Fixtures.photo, Fixtures.photo])
+        let ids = project.clips.map(\.id)
+        func lengths() -> [Double] { project.clips.map { ($0.timelineDuration.seconds * 1000).rounded() / 1000 } }
+        #expect(lengths() == [5, 4, 5, 5])
+        project.updateClip(ids[2], undoName: "Speed") { $0.speed = 2 }
+        // Near the end of the photo's movie: the used part has to start earlier.
+        project.trim(ids[3], to: CMTimeRange(start: CMTime(value: 598, timescale: 1), end: CMTime(value: 600, timescale: 1)))
+        let title = try #require(project.addTitle(at: 7))
+
+        project.setPhotoLength(3, for: Set(ids))
+        #expect(lengths() == [3, 4, 3, 3])
+        #expect(project.clips[3].sourceRange.start.seconds == 597)
+        #expect(project.undoActionName == "Photo Length")
+        // The title stays with the picture under it.
+        #expect(abs(try #require(project.titles.first { $0.id == title }).start - 5) < 1e-3)
+
+        project.undo()
+        #expect(lengths() == [5, 4, 2.5, 2])
+        project.setPhotoLength(0, for: [ids[0]])
+        #expect(lengths()[0] == 0.2)
+        project.setPhotoLength(5000, for: [ids[0]])
+        #expect(lengths()[0] == 600)
+        // A movie has no photo length: no undo step.
+        let revision = project.revision
+        project.setPhotoLength(2, for: [ids[1]])
+        #expect(project.revision == revision)
+    }
+
     @Test func leavesKeyframedAndUnchangedClipsAlone() async throws {
         let project = await project(clips: 2)
         let ids = project.clips.map(\.id)

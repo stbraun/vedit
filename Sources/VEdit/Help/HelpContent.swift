@@ -72,7 +72,7 @@ enum HelpTopic: String, CaseIterable, Identifiable, Hashable {
                 "5. Choose **File › Export…** (⌘E) to write the finished video.",
             ]),
             HelpSection("Supported files", [
-                "Movies: QuickTime (.mov) and MPEG-4 (.mp4, .m4v). Pictures: JPEG, PNG, HEIC, TIFF and the other image types macOS reads. A picture becomes a clip of 5 seconds; trim it to make it longer or shorter.",
+                "Movies: QuickTime (.mov) and MPEG-4 (.mp4, .m4v). Pictures: JPEG, PNG, HEIC, TIFF and the other image types macOS reads. A picture becomes a clip of 5 seconds; trim it to make it longer or shorter, or set its **Photo length** in the Video tab (for all selected photos at once).",
                 "Background music: any audio file macOS plays (.m4a, .mp3, .wav, .aiff, …), or the sound of a movie.",
                 "Colour looks: 3D lookup tables in the .cube format.",
             ]),
