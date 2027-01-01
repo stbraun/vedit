@@ -19,7 +19,7 @@ enum CurrentFrameExport {
         Task {
             do {
                 let image = try await FrameExporter.image(of: snapshot, format: format, at: time)
-                try FrameExporter.write(image, to: url)
+                try FrameExporter.write(image, to: url, protecting: snapshot.mediaURLs)
             } catch {
                 project.errorMessage = "“\(url.lastPathComponent)”: \(error.localizedDescription)"
             }

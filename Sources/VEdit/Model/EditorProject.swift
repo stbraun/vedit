@@ -1959,6 +1959,11 @@ struct ProjectSnapshot {
     var voiceOvers: [VoiceOver] = []
     var ducking = Ducking()
 
+    /// The files the result is made from.
+    var mediaURLs: [URL] {
+        clips.map(\.url) + overlays.map(\.clip.url) + voiceOvers.map(\.url) + (music.map { [$0.url] } ?? [])
+    }
+
     /// Titles and burnt-in subtitles, as the renderer draws them.
     var renderedTitles: [TitleOverlay] { titles + captions.burntInTitles }
 

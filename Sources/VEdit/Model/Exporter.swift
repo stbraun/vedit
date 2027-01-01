@@ -99,10 +99,8 @@ final class Exporter {
                 }
                 state = .finished(url)
             } catch is CancellationError {
-                try? FileManager.default.removeItem(at: url)
                 state = .cancelled
             } catch {
-                try? FileManager.default.removeItem(at: url)
                 state = Task.isCancelled ? .cancelled : .failed(error.localizedDescription)
             }
         }
@@ -126,7 +124,7 @@ final class Exporter {
     }
 
     /// Joins the project at `format` (default: the largest clip's) with its audio mix and writes
-    /// it to `url`, replacing any existing file. Waits for loudness analysis if normalization is on.
+    /// it to `url`. An existing file is replaced only once the export has succeeded. Waits for loudness analysis if normalization is on.
     static func export(
         _ project: ProjectSnapshot, analyses: AudioAnalysisStore = AudioAnalysisStore(),
         format: OutputFormat? = nil, preset: ExportPreset, container: ExportContainer = .mov,
@@ -155,9 +153,8 @@ final class Exporter {
             session.audioMix = AudioMixBuilder.build(for: sequence, project: project, analyses: analyses)
             session.audioTimePitchAlgorithm = .spectral
         }
-        if FileManager.default.fileExists(atPath: url.path) {
-            try FileManager.default.removeItem(at: url)
-        }
+        let file = try PendingFile(for: url, protecting: project.mediaURLs)
+        defer { file.discard() }
 
         // Adding subtitles and chapters rewrites the file afterwards: the last few percent.
         let share = extras.isEmpty ? 1.0 : 0.95
@@ -168,11 +165,13 @@ final class Exporter {
             }
         }
         defer { monitor.cancel() }
-        try await session.export(to: url, as: container.fileType)
+        try await session.export(to: file.url, as: container.fileType)
         monitor.cancel()
         if !extras.isEmpty {
-            try await MovieTextTracks.add(extras, to: url, fileType: container.fileType)
+            try await MovieTextTracks.add(extras, to: file.url, fileType: container.fileType)
         }
+        try Task.checkCancellation()
+        try file.commit()
         progress(1)
     }
 }

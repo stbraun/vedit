@@ -794,6 +794,10 @@ with the project.
 The sheet shows the progress. **Stop Export** cancels and removes the partial
 file, and **Show in Finder** reveals the finished movie.
 
+If you replace an existing file, it stays as it is until the export has
+succeeded. That needs room on the disk for both. Files used in the project can't
+be overwritten; choose another name.
+
 **Single frames and GIFs:**
 
 - **File › Export Current Frame…** (⇧⌘E) saves the frame at the playhead as

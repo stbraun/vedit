@@ -74,7 +74,7 @@ Modules (Sources/VEdit/)
   `SpeedRampViews`), `ExportSheet`, `FrameExportViews` (current frame, GIF),
   `ProjectDocument` (save, the prompt for unsaved changes, `WindowDocumentState.CloseGuard`).
 - `Help/`: `HelpView`, `HelpContent` (topics and shortcut table) and `AboutPanel`.
-  `Util/`: `Timecode` and `Version` (`VEditVersion`).
+  `Util/`: `Timecode`, `PendingFile` and `Version` (`VEditVersion`).
 
 Rebuild keys (EditorProject)
 - `sequenceKey` changes (clips, trims, speed, transitions, music, overlay and
@@ -91,6 +91,8 @@ Rebuild keys (EditorProject)
 Conventions
 - Never block Swift's cooperative pool or park GCD threads (semaphores starved
   GCD before). Use an `OperationQueue` or async APIs for long work.
+- Exports write through `PendingFile` (temporary file, swapped in on success,
+  refuses the project's own media). Never write to or delete the target directly.
 - Markers and the trim tool are editor-only: undo snapshot and `ProjectFile`,
   but no rebuild key and no effect on export.
 - Times: timeline durations use a 600000 timescale (`Timecode.time`). Never a
